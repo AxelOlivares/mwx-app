@@ -17,6 +17,7 @@ _CAMPOS_TEXTO = (
     "personalidad",
     "nombre_mostrado",
     "handle_actual",
+    "status",
 )
 
 
@@ -26,6 +27,22 @@ def _texto(valor: Any) -> str:
     if isinstance(valor, str):
         return valor.strip()
     return str(valor).strip()
+
+
+def _bool(valor: Any, defecto: bool = False) -> bool:
+    """Normaliza un booleano del payload (bool, número o texto común)."""
+    if valor is None:
+        return defecto
+    if isinstance(valor, bool):
+        return valor
+    if isinstance(valor, (int, float)):
+        return bool(valor)
+    texto = str(valor).strip().lower()
+    if texto in ("1", "true", "t", "yes", "y", "si", "sí", "on", "activa", "activo"):
+        return True
+    if texto in ("0", "false", "f", "no", "n", "off", "inactiva", "inactivo", ""):
+        return False
+    return defecto
 
 
 def _normalizar_seccion(valor: Any) -> str:
@@ -101,11 +118,21 @@ def extraer_cuentas(datos: Any) -> Optional[list]:
 
 
 def _actualizar_cuenta(cuenta: Any, item: dict) -> None:
-    """Aplica los campos del contrato a una `Cuenta` (sin tocar pausas/status)."""
+    """Aplica los campos del contrato a una `Cuenta` (sin borrar registros)."""
     for campo in _CAMPOS_TEXTO:
         if campo in item:
             setattr(cuenta, campo, _texto(item.get(campo)))
 
+    if "activa" in item:
+        cuenta.activa = _bool(item.get("activa"), True)
+    if "pausada_activacion" in item:
+        cuenta.pausada_activacion = _bool(
+            item.get("pausada_activacion"), False
+        )
+    if "verificacion_pendiente" in item:
+        cuenta.verificacion_pendiente = _bool(
+            item.get("verificacion_pendiente"), False
+        )
     if "password" in item:
         cuenta.password = _texto(item.get("password"))
     if "seccion" in item:
@@ -174,8 +201,11 @@ def sincronizar_perfil(
             elif cuenta.plataforma != "twitter":
                 cuenta.plataforma = "twitter"
             _actualizar_cuenta(cuenta, item)
-            cuenta.activa = True
-            if hasattr(cuenta, "pausada_activacion"):
+            if "activa" not in item:
+                cuenta.activa = True
+            if "pausada_activacion" not in item and hasattr(
+                cuenta, "pausada_activacion"
+            ):
                 cuenta.pausada_activacion = False
             if clave not in vistos:
                 vistos.add(clave)

@@ -19,7 +19,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Optional
 
-from mwx_app import config, runner, store, theme, updater
+from mwx_app import __version__, config, runner, store, theme, updater
 from mwx_app.api_client import (
     CuentaDesactivadaError,
     MWXClient,
@@ -485,73 +485,49 @@ class MWXApp:
         centro = tk.Frame(self.contenedor, bg=theme.FONDO)
         centro.place(relx=0.5, rely=0.5, anchor="center")
 
-        self._crear_logo(centro).pack(pady=(0, 10))
+        tarjeta = theme.tarjeta(centro, padx=34, pady=28)
+        tarjeta.pack()
+
+        self._crear_logo(tarjeta).pack(pady=(0, 10))
         tk.Label(
-            centro,
-            text="Acceso a tu campaña",
-            bg=theme.FONDO,
+            tarjeta,
+            text="MWX APP",
+            bg=theme.SUPERFICIE,
             fg=theme.TEXTO,
-            font=(self.familia, 19, "bold"),
+            font=(self.familia, 26, "bold"),
         ).pack()
         tk.Label(
-            centro,
-            text="Ingresa con los datos que te dio tu administrador.",
-            bg=theme.FONDO,
+            tarjeta,
+            text="Acceso a tu campaña",
+            bg=theme.SUPERFICIE,
             fg=theme.TEXTO_SEC,
-            font=(self.familia, 10),
-        ).pack(pady=(4, 14))
+            font=(self.familia, 11),
+        ).pack(pady=(2, 18))
 
-        formulario = tk.Frame(centro, bg=theme.FONDO)
+        formulario = tk.Frame(tarjeta, bg=theme.SUPERFICIE)
         formulario.pack()
 
-        tk.Label(
-            formulario,
-            text="Usuario",
-            bg=theme.FONDO,
-            fg=theme.TEXTO_SEC,
-            font=(self.familia, 10),
-            anchor="w",
+        theme.etiqueta_campo(
+            formulario, "Usuario", fondo=theme.SUPERFICIE
         ).pack(fill="x", pady=(0, 4))
         self._var_usuario = tk.StringVar(value=config.cargar_usuario_recordado())
-        self._entrada_usuario = tk.Entry(
-            formulario,
-            textvariable=self._var_usuario,
-            width=36,
-            bg=theme.SUPERFICIE_ALT,
-            fg=theme.TEXTO,
-            insertbackground=theme.ACENTO,
-            relief="flat",
-            font=(self.familia, 12),
-            highlightthickness=1,
-            highlightbackground=theme.BORDE,
-            highlightcolor=theme.ACENTO,
+        self._entrada_usuario = theme.entrada(
+            formulario, self._var_usuario, familia=self.familia, ancho=36
         )
-        self._entrada_usuario.pack(ipady=7, pady=(0, 12))
+        self._entrada_usuario.pack(ipady=6, pady=(0, 12))
 
-        tk.Label(
-            formulario,
-            text="Contraseña",
-            bg=theme.FONDO,
-            fg=theme.TEXTO_SEC,
-            font=(self.familia, 10),
-            anchor="w",
+        theme.etiqueta_campo(
+            formulario, "Contraseña", fondo=theme.SUPERFICIE
         ).pack(fill="x", pady=(0, 4))
         self._var_password = tk.StringVar()
-        self._entrada_password = tk.Entry(
+        self._entrada_password = theme.entrada(
             formulario,
-            textvariable=self._var_password,
-            show="•",
-            width=36,
-            bg=theme.SUPERFICIE_ALT,
-            fg=theme.TEXTO,
-            insertbackground=theme.ACENTO,
-            relief="flat",
-            font=(self.familia, 12),
-            highlightthickness=1,
-            highlightbackground=theme.BORDE,
-            highlightcolor=theme.ACENTO,
+            self._var_password,
+            familia=self.familia,
+            ancho=36,
+            oculto=True,
         )
-        self._entrada_password.pack(ipady=7, pady=(0, 10))
+        self._entrada_password.pack(ipady=6, pady=(0, 10))
 
         self._entrada_usuario.bind("<Return>", lambda _e: self._hacer_login())
         self._entrada_password.bind("<Return>", lambda _e: self._hacer_login())
@@ -561,99 +537,107 @@ class MWXApp:
             formulario,
             text="Recordar mi usuario",
             variable=self._var_recordar,
-            bg=theme.FONDO,
+            bg=theme.SUPERFICIE,
             fg=theme.TEXTO_SEC,
-            activebackground=theme.FONDO,
+            activebackground=theme.SUPERFICIE,
             activeforeground=theme.TEXTO,
             selectcolor=theme.SUPERFICIE_ALT,
-            font=(self.familia, 10),
-        ).pack(anchor="w", pady=(0, 10))
-
-        self._boton_login = theme.boton(
-            formulario,
-            "Entrar",
-            self._hacer_login,
-            color=theme.ACENTO,
-            color_hover=theme.ACENTO_HOVER,
-            familia=self.familia,
-            tamano=13,
-        )
-        self._boton_login.pack(fill="x")
+            highlightthickness=1,
+            highlightbackground=theme.SUPERFICIE,
+            highlightcolor=theme.FOCO,
+            font=(self.familia, 9),
+        ).pack(anchor="w", pady=(0, 8))
 
         self._lbl_error = tk.Label(
-            centro,
+            formulario,
             text="",
-            bg=theme.FONDO,
+            bg=theme.SUPERFICIE,
             fg=theme.ERROR,
-            font=(self.familia, 10),
-            wraplength=380,
-            justify="center",
+            font=(self.familia, 9),
+            wraplength=360,
+            justify="left",
+            anchor="w",
         )
-        self._lbl_error.pack(pady=(10, 0))
+        self._lbl_error.pack(fill="x", pady=(0, 8))
         if mensaje:
             self._mensaje_login(mensaje)
 
+        self._boton_login = theme.boton_primario(
+            formulario,
+            "Entrar",
+            self._hacer_login,
+            familia=self.familia,
+            tamano=11,
+            pady=11,
+        )
+        self._boton_login.pack(fill="x")
+
         if not self.api_url:
             tk.Label(
-                centro,
+                formulario,
                 text="Falta configurar el servidor.",
-                bg=theme.FONDO,
-                fg=theme.ACENTO,
-                font=(self.familia, 10, "bold"),
-            ).pack(pady=(10, 0))
+                bg=theme.SUPERFICIE,
+                fg=theme.AVISO,
+                font=(self.familia, 9, "bold"),
+                anchor="w",
+            ).pack(fill="x", pady=(10, 0))
 
-        # Engranaje discreto arriba a la derecha para el administrador
-        # (cambiar la URL del servidor sin editar archivos a mano).
-        tk.Button(
-            self.contenedor,
-            text="⚙️",
-            command=self._abrir_config_servidor,
-            bg=theme.FONDO,
+        theme.separador(tarjeta).pack(fill="x", pady=(18, 10))
+        pie = tk.Frame(tarjeta, bg=theme.SUPERFICIE)
+        pie.pack(fill="x")
+        tk.Label(
+            pie,
+            text=f"MWX APP {__version__}",
+            bg=theme.SUPERFICIE,
             fg=theme.TEXTO_SEC,
-            activebackground=theme.FONDO,
-            activeforeground=theme.ACENTO,
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            font=(self.familia, 11),
-        ).place(relx=0.985, rely=0.015, anchor="ne")
+            font=(self.familia, 9),
+        ).pack(side="left")
+        theme.boton_secundario(
+            pie,
+            "Configurar servidor",
+            self._abrir_config_servidor,
+            familia=self.familia,
+            tamano=10,
+            padx=10,
+            pady=8,
+        ).pack(side="right")
 
         self._entrada_usuario.focus_set()
 
     def _crear_logo(self, padre: tk.Misc) -> tk.Canvas:
         canvas = tk.Canvas(
-            padre, width=112, height=112, bg=theme.FONDO, highlightthickness=0
+            padre, width=84, height=84, bg=theme.SUPERFICIE, highlightthickness=0
         )
         canvas.create_polygon(
-            14,
+            12,
             0,
-            98,
+            72,
             0,
-            112,
-            14,
-            112,
-            98,
-            98,
-            112,
-            14,
-            112,
+            84,
+            12,
+            84,
+            72,
+            72,
+            84,
+            12,
+            84,
             0,
-            98,
+            72,
             0,
-            14,
+            12,
             smooth=True,
-            fill=theme.SUPERFICIE,
+            fill=theme.SUPERFICIE_ALT,
             outline=theme.BORDE,
-            width=2,
+            width=1,
         )
-        canvas.create_rectangle(16, 88, 74, 96, fill=theme.ACENTO, width=0)
-        canvas.create_rectangle(62, 88, 96, 96, fill=theme.SECUNDARIO, width=0)
+        canvas.create_rectangle(12, 64, 52, 71, fill=theme.ACENTO, width=0)
+        canvas.create_rectangle(44, 64, 72, 71, fill=theme.SECUNDARIO, width=0)
         canvas.create_text(
-            56,
-            52,
+            42,
+            36,
             text="MWX",
             fill=theme.TEXTO,
-            font=(self.familia, 26, "bold"),
+            font=(self.familia, 19, "bold"),
         )
         return canvas
 
@@ -837,7 +821,7 @@ class MWXApp:
         cola: queue.Queue = queue.Queue()
         estado = {"descargando": False}
 
-        marco = tk.Frame(ventana, bg=theme.FONDO, padx=30, pady=24)
+        marco = tk.Frame(ventana, bg=theme.FONDO, padx=26, pady=24)
         marco.pack(fill="both", expand=True)
 
         tk.Label(
@@ -845,15 +829,15 @@ class MWXApp:
             text="Actualización disponible",
             bg=theme.FONDO,
             fg=theme.TEXTO,
-            font=(self.familia, 18, "bold"),
+            font=(self.familia, 20, "bold"),
         ).pack(anchor="w")
-        tk.Label(
+        theme.chip(
             marco,
-            text=f"Versión {version}",
-            bg=theme.FONDO,
-            fg=theme.ACENTO,
-            font=(self.familia, 12, "bold"),
-        ).pack(anchor="w", pady=(6, 0))
+            f"Versión {version}",
+            fondo=theme.SUPERFICIE_ALT,
+            color=theme.ACENTO,
+            tamano=10,
+        ).pack(anchor="w", pady=(8, 0))
         tk.Label(
             marco,
             text=(
@@ -868,16 +852,18 @@ class MWXApp:
             wraplength=540,
             justify="left",
         ).pack(anchor="w", pady=(10, 10))
+        tema_notas = theme.tarjeta(
+            marco, fondo=theme.SUPERFICIE_ALT, padx=14, pady=12
+        )
+        tema_notas.pack(fill="x")
         tk.Label(
-            marco,
+            tema_notas,
             text=notas[:1500],
-            bg=theme.SUPERFICIE,
+            bg=theme.SUPERFICIE_ALT,
             fg=theme.TEXTO,
             font=(self.familia, 10),
-            wraplength=540,
+            wraplength=520,
             justify="left",
-            padx=14,
-            pady=12,
         ).pack(fill="x")
 
         barra = ttk.Progressbar(
@@ -983,35 +969,27 @@ class MWXApp:
             resultado["continuar"] = True
             self._cerrar_ventana_actualizacion(ventana)
 
-        btn_actualizar = theme.boton(
+        btn_actualizar = theme.boton_primario(
             botones,
             "Actualizar ahora",
             iniciar,
-            color=theme.ACENTO,
-            color_hover=theme.ACENTO_HOVER,
             familia=self.familia,
-            tamano=11,
+            tamano=10,
             padx=18,
-            pady=8,
+            pady=10,
         )
         btn_actualizar.pack(side="right")
 
         btn_ahora_no = None
         if not obligatoria:
-            btn_ahora_no = tk.Button(
+            btn_ahora_no = theme.boton_secundario(
                 botones,
-                text="Ahora no",
-                command=cerrar,
-                bg=theme.SUPERFICIE,
-                fg=theme.TEXTO_SEC,
-                activebackground=theme.SUPERFICIE_ALT,
-                activeforeground=theme.TEXTO,
-                relief="flat",
-                bd=0,
-                cursor="hand2",
-                font=(self.familia, 10),
+                "Ahora no",
+                cerrar,
+                familia=self.familia,
+                tamano=10,
                 padx=16,
-                pady=8,
+                pady=10,
             )
             btn_ahora_no.pack(side="right", padx=(0, 8))
 
@@ -1040,7 +1018,7 @@ class MWXApp:
             text="Dirección del servidor",
             bg=theme.FONDO,
             fg=theme.TEXTO,
-            font=(self.familia, 14, "bold"),
+            font=(self.familia, 18, "bold"),
         ).pack(anchor="w")
         tk.Label(
             marco,
@@ -1048,23 +1026,13 @@ class MWXApp:
             bg=theme.FONDO,
             fg=theme.TEXTO_SEC,
             font=(self.familia, 10),
-        ).pack(anchor="w", pady=(4, 10))
+        ).pack(anchor="w", pady=(4, 12))
 
         variable = tk.StringVar(value=self.api_url)
-        entrada = tk.Entry(
-            marco,
-            textvariable=variable,
-            width=46,
-            bg=theme.SUPERFICIE_ALT,
-            fg=theme.TEXTO,
-            insertbackground=theme.ACENTO,
-            relief="flat",
-            font=(self.familia, 11),
-            highlightthickness=1,
-            highlightbackground=theme.BORDE,
-            highlightcolor=theme.ACENTO,
+        entrada = theme.entrada(
+            marco, variable, familia=self.familia, ancho=46
         )
-        entrada.pack(ipady=7, pady=(0, 14))
+        entrada.pack(ipady=6, pady=(0, 14))
         entrada.focus_set()
 
         def guardar():
@@ -1083,31 +1051,23 @@ class MWXApp:
 
         botones = tk.Frame(marco, bg=theme.FONDO)
         botones.pack(fill="x")
-        theme.boton(
+        theme.boton_primario(
             botones,
             "Guardar",
             guardar,
-            color=theme.ACENTO,
-            color_hover=theme.ACENTO_HOVER,
             familia=self.familia,
-            tamano=11,
+            tamano=10,
             padx=18,
-            pady=7,
+            pady=10,
         ).pack(side="right")
-        tk.Button(
+        theme.boton_secundario(
             botones,
-            text="Cancelar",
-            command=ventana.destroy,
-            bg=theme.SUPERFICIE,
-            fg=theme.TEXTO_SEC,
-            activebackground=theme.SUPERFICIE_ALT,
-            activeforeground=theme.TEXTO,
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            font=(self.familia, 10),
+            "Cancelar",
+            ventana.destroy,
+            familia=self.familia,
+            tamano=10,
             padx=16,
-            pady=7,
+            pady=10,
         ).pack(side="right", padx=(0, 8))
         ventana.bind("<Return>", lambda _e: guardar())
         ventana.bind("<Escape>", lambda _e: ventana.destroy())
@@ -1213,38 +1173,58 @@ class MWXApp:
         cuentas = self.perfil.get("cuentas") or []
 
         cabecera = tk.Frame(self.contenedor, bg=theme.FONDO)
-        cabecera.pack(fill="x", padx=44, pady=(34, 0))
-        tk.Label(
-            cabecera,
-            text=f"Hola, {self.nombre or self.usuario}",
-            bg=theme.FONDO,
-            fg=theme.TEXTO,
-            font=(self.familia, 22, "bold"),
-        ).pack(side="left")
-        tk.Button(
-            cabecera,
-            text="Cerrar sesión",
-            command=self._cerrar_sesion,
-            bg=theme.FONDO,
-            fg=theme.TEXTO_SEC,
-            activebackground=theme.FONDO,
-            activeforeground=theme.TEXTO,
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            font=(self.familia, 9),
-        ).pack(side="right")
+        cabecera.pack(fill="x", padx=36, pady=(26, 0))
 
+        marca = tk.Frame(cabecera, bg=theme.FONDO)
+        marca.pack(side="left")
         tk.Label(
-            self.contenedor,
-            text="Tu campaña",
+            marca,
+            text="MWX APP",
+            bg=theme.FONDO,
+            fg=theme.ACENTO,
+            font=(self.familia, 15, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            marca,
+            text=f"{self.nombre or self.usuario} · @{self.usuario}",
             bg=theme.FONDO,
             fg=theme.TEXTO_SEC,
-            font=(self.familia, 12),
-        ).pack(anchor="w", padx=44, pady=(0, 4))
+            font=(self.familia, 9),
+        ).pack(anchor="w")
+
+        acciones_cabecera = tk.Frame(cabecera, bg=theme.FONDO)
+        acciones_cabecera.pack(side="right")
+        theme.boton_secundario(
+            acciones_cabecera,
+            "Actualizar",
+            self._sincronizar_manual,
+            familia=self.familia,
+            tamano=10,
+            padx=12,
+            pady=8,
+        ).pack(side="left", padx=(0, 8))
+        if campana["permitir_ajustes"]:
+            theme.boton_secundario(
+                acciones_cabecera,
+                "Ajustes",
+                self._abrir_ajustes,
+                familia=self.familia,
+                tamano=9,
+                padx=12,
+                pady=8,
+            ).pack(side="left", padx=(0, 8))
+        theme.boton_secundario(
+            acciones_cabecera,
+            "Cerrar sesión",
+            self._cerrar_sesion,
+            familia=self.familia,
+            tamano=10,
+            padx=12,
+            pady=8,
+        ).pack(side="left")
 
         fila_sync = tk.Frame(self.contenedor, bg=theme.FONDO)
-        fila_sync.pack(fill="x", padx=44, pady=(0, 12))
+        fila_sync.pack(fill="x", padx=36, pady=(10, 0))
         texto_sync = str(aviso or "").strip()
         if texto_sync:
             if self._sync_hora:
@@ -1265,42 +1245,57 @@ class MWXApp:
             anchor="w",
         )
         self._lbl_sync.pack(side="left", fill="x", expand=True)
-        tk.Button(
-            fila_sync,
-            text="🔄 Actualizar",
-            command=self._sincronizar_manual,
+
+        tk.Label(
+            self.contenedor,
+            text=(
+                "Conexión: tu internet (sin proxy). Las imágenes cargan y los "
+                "archivos se suben sin bloqueo."
+            ),
+            bg=theme.FONDO,
+            fg=theme.EXITO,
+            font=(self.familia, 9),
+            anchor="w",
+        ).pack(fill="x", padx=36, pady=(2, 0))
+
+        tk.Label(
+            self.contenedor,
+            text="Tu campaña",
+            bg=theme.FONDO,
+            fg=theme.TEXTO,
+            font=(self.familia, 24, "bold"),
+        ).pack(anchor="w", padx=36, pady=(18, 0))
+        tk.Label(
+            self.contenedor,
+            text="Revisa la flota y lo que se publicará antes de iniciar.",
             bg=theme.FONDO,
             fg=theme.TEXTO_SEC,
-            activebackground=theme.FONDO,
-            activeforeground=theme.TEXTO,
-            relief="flat",
-            bd=0,
-            cursor="hand2",
+            font=(self.familia, 10),
+        ).pack(anchor="w", padx=36, pady=(2, 14))
+
+        diagnostico = runner.diagnostico_cuentas(self.perfil)
+        self._diag_cuentas = diagnostico
+
+        tarjeta_cuentas = theme.tarjeta(self.contenedor)
+        tarjeta_cuentas.pack(fill="x", padx=36, pady=(0, 12))
+        fila_titulo = tk.Frame(tarjeta_cuentas, bg=theme.SUPERFICIE)
+        fila_titulo.pack(fill="x")
+        theme.etiqueta_seccion(fila_titulo, "Flota").pack(side="left")
+        tk.Label(
+            fila_titulo,
+            text=f"{len(cuentas)} cuenta(s)",
+            bg=theme.SUPERFICIE,
+            fg=theme.TEXTO_SEC,
             font=(self.familia, 9),
         ).pack(side="right")
 
-        tarjeta_cuentas = self._tarjeta(self.contenedor)
-        tarjeta_cuentas.pack(fill="x", padx=44, pady=(0, 12))
-        tk.Label(
-            tarjeta_cuentas,
-            text="Tus cuentas",
-            bg=theme.SUPERFICIE,
-            fg=theme.TEXTO,
-            font=(self.familia, 13, "bold"),
-        ).pack(anchor="w")
         chips = tk.Frame(tarjeta_cuentas, bg=theme.SUPERFICIE)
         chips.pack(fill="x", pady=(10, 0))
         grupos = self._agrupar_secciones(cuentas)
         if grupos:
             for codigo, cantidad in grupos:
-                tk.Label(
-                    chips,
-                    text=f"{_etiqueta_seccion(codigo)} · {cantidad}",
-                    bg=theme.SUPERFICIE_ALT,
-                    fg=theme.TEXTO,
-                    font=(self.familia, 10),
-                    padx=12,
-                    pady=5,
+                theme.chip(
+                    chips, f"{_etiqueta_seccion(codigo)} · {cantidad}"
                 ).pack(side="left", padx=(0, 8))
         else:
             tk.Label(
@@ -1311,15 +1306,42 @@ class MWXApp:
                 font=(self.familia, 10),
             ).pack(anchor="w")
 
-        tarjeta_campana = self._tarjeta(self.contenedor)
-        tarjeta_campana.pack(fill="x", padx=44, pady=(0, 14))
+        omitidas_partes = []
+        for clave, etiqueta in (
+            ("sin_sesion", "sin sesión"),
+            ("pausadas", "pausadas"),
+            ("verificacion", "verificación"),
+            ("inactivas", "inactivas"),
+            ("tier", "por tier"),
+        ):
+            try:
+                cantidad = len(diagnostico.get(clave) or [])
+            except Exception:
+                cantidad = 0
+            if cantidad:
+                omitidas_partes.append(f"{cantidad} {etiqueta}")
+        texto_diag = (
+            f"Se usarán {diagnostico.get('usadas', 0)} de "
+            f"{diagnostico.get('total', 0)} cuentas"
+        )
+        if omitidas_partes:
+            texto_diag += " · omitidas: " + " · ".join(omitidas_partes)
         tk.Label(
-            tarjeta_campana,
-            text="Hashtags",
+            tarjeta_cuentas,
+            text=texto_diag,
             bg=theme.SUPERFICIE,
-            fg=theme.TEXTO,
-            font=(self.familia, 13, "bold"),
-        ).pack(anchor="w")
+            fg=theme.TEXTO_SEC,
+            font=(self.familia, 9),
+            anchor="w",
+            wraplength=780,
+            justify="left",
+        ).pack(anchor="w", pady=(8, 0))
+
+        tarjeta_campana = theme.tarjeta(self.contenedor)
+        tarjeta_campana.pack(fill="x", padx=36, pady=(0, 14))
+        fila_titulo_campana = tk.Frame(tarjeta_campana, bg=theme.SUPERFICIE)
+        fila_titulo_campana.pack(fill="x")
+        theme.etiqueta_seccion(fila_titulo_campana, "Campaña").pack(side="left")
         tk.Label(
             tarjeta_campana,
             text=campana["hashtags"] or "Sin hashtags configurados.",
@@ -1328,88 +1350,94 @@ class MWXApp:
             font=(self.familia, 12, "bold"),
             wraplength=760,
             justify="left",
-        ).pack(anchor="w", pady=(8, 0))
+        ).pack(anchor="w", pady=(10, 0))
 
         self._lbl_resumen = tk.Label(
-            self.contenedor,
+            tarjeta_campana,
             text="",
-            bg=theme.FONDO,
+            bg=theme.SUPERFICIE,
             fg=theme.TEXTO_SEC,
             font=(self.familia, 10),
+            anchor="w",
+            justify="left",
+            wraplength=760,
         )
-        self._lbl_resumen.pack(anchor="w", padx=44)
+        self._lbl_resumen.pack(anchor="w", pady=(6, 0))
         self._actualizar_resumen_campana()
 
+        theme.separador(tarjeta_campana).pack(fill="x", pady=(12, 10))
+
         self._lbl_estado = tk.Label(
-            self.contenedor,
+            tarjeta_campana,
             text="",
-            bg=theme.FONDO,
+            bg=theme.SUPERFICIE,
             fg=theme.TEXTO_SEC,
             font=(self.familia, 10),
+            anchor="w",
+            wraplength=780,
+            justify="left",
         )
-        self._lbl_estado.pack(anchor="w", padx=44, pady=(8, 16))
+        self._lbl_estado.pack(fill="x")
 
-        self._puede_iniciar = bool(cuentas) and bool(
-            campana["hashtags"]
-            or campana["contexto"]
-            or campana["narrativa"]
-            or campana["urls"]
+        self._puede_iniciar = (
+            bool(cuentas)
+            and bool(
+                campana["hashtags"]
+                or campana["contexto"]
+                or campana["narrativa"]
+                or campana["urls"]
+            )
+            and int(diagnostico.get("usadas") or 0) > 0
         )
         if not cuentas:
             self._lbl_estado.configure(
                 text="No tienes cuentas asignadas. Contacta a tu administrador."
             )
-        elif not self._puede_iniciar:
+        elif not (
+            campana["hashtags"]
+            or campana["contexto"]
+            or campana["narrativa"]
+            or campana["urls"]
+        ):
             self._lbl_estado.configure(
                 text="La campaña aún no está configurada. Contacta a tu administrador."
             )
+        elif int(diagnostico.get("usadas") or 0) <= 0:
+            self._lbl_estado.configure(
+                text=(
+                    "Tus cuentas no están listas para publicar ahora mismo "
+                    "(sin sesión, pausadas, en verificación o sin rol para "
+                    "esta campaña). Contacta a tu administrador."
+                )
+            )
         else:
-            self._lbl_estado.configure(text="Todo listo para comenzar.")
+            self._lbl_estado.configure(
+                text="Todo listo para comenzar.", fg=theme.EXITO
+            )
 
         acciones = tk.Frame(self.contenedor, bg=theme.FONDO)
-        acciones.pack(pady=(6, 0))
-        self._boton_iniciar = theme.boton(
+        acciones.pack(fill="x", padx=36, pady=(0, 16))
+        self._boton_iniciar = theme.boton_primario(
             acciones,
-            "▶  Iniciar campaña",
+            "Iniciar campaña",
             self._iniciar_campana,
-            color=theme.EXITO,
-            color_hover=theme.EXITO_HOVER,
             familia=self.familia,
-            tamano=16,
-            padx=44,
-            pady=14,
+            tamano=13,
+            padx=34,
+            pady=13,
         )
-        self._boton_iniciar.pack()
+        self._boton_iniciar.pack(side="left")
         if not self._puede_iniciar:
-            self._boton_iniciar.configure(state="disabled", bg=theme.SUPERFICIE_ALT)
-
-        if campana["permitir_ajustes"]:
-            tk.Button(
-                self.contenedor,
-                text="⚙️ Ajustes",
-                command=self._abrir_ajustes,
-                bg=theme.FONDO,
-                fg=theme.TEXTO_SEC,
-                activebackground=theme.FONDO,
-                activeforeground=theme.TEXTO,
-                relief="flat",
-                bd=0,
-                cursor="hand2",
-                font=(self.familia, 10),
-            ).pack(pady=(12, 0))
+            self._boton_iniciar.configure(
+                state="disabled",
+                bg=theme.SUPERFICIE_ALT,
+                highlightbackground=theme.BORDE,
+            )
 
         self._programar_sincronizacion()
 
     def _tarjeta(self, padre: tk.Misc) -> tk.Frame:
-        marco = tk.Frame(
-            padre,
-            bg=theme.SUPERFICIE,
-            highlightbackground=theme.BORDE,
-            highlightthickness=1,
-            padx=20,
-            pady=16,
-        )
-        return marco
+        return theme.tarjeta(padre, padx=20, pady=16)
 
     def _agrupar_secciones(self, cuentas: list) -> list:
         conteo: dict = {}
@@ -1638,7 +1666,7 @@ class MWXApp:
             text="Ajustes de la campaña",
             bg=theme.FONDO,
             fg=theme.TEXTO,
-            font=(self.familia, 15, "bold"),
+            font=(self.familia, 18, "bold"),
         ).pack(anchor="w")
         tk.Label(
             marco,
@@ -1646,13 +1674,17 @@ class MWXApp:
             bg=theme.FONDO,
             fg=theme.TEXTO_SEC,
             font=(self.familia, 9),
-        ).pack(anchor="w", pady=(4, 14))
+        ).pack(anchor="w", pady=(4, 12))
+
+        theme.etiqueta_seccion(marco, "Ritmo", fondo=theme.FONDO).pack(
+            anchor="w", pady=(4, 4)
+        )
 
         variables = {}
 
         def campo(texto: str, clave: str, desde: int, hasta: int) -> None:
             fila = tk.Frame(marco, bg=theme.FONDO)
-            fila.pack(fill="x", pady=5)
+            fila.pack(fill="x", pady=4)
             tk.Label(
                 fila,
                 text=texto,
@@ -1672,12 +1704,13 @@ class MWXApp:
                 width=8,
                 bg=theme.SUPERFICIE_ALT,
                 fg=theme.TEXTO,
-                buttonbackground=theme.SUPERFICIE,
+                buttonbackground=theme.SUPERFICIE_ALT,
                 insertbackground=theme.ACENTO,
                 relief="flat",
                 font=(self.familia, 10),
-                highlightthickness=1,
+                highlightthickness=2,
                 highlightbackground=theme.BORDE,
+                highlightcolor=theme.FOCO,
             ).pack(side="right")
 
         campo("Publicaciones por cuenta", "acciones_por_cuenta", 1, 49)
@@ -1686,11 +1719,14 @@ class MWXApp:
         campo("Tope diario por cuenta", "limite_dia", 1, 49)
         campo("Navegadores simultáneos", "navegadores", 1, 3)
 
+        theme.etiqueta_seccion(marco, "Imágenes", fondo=theme.FONDO).pack(
+            anchor="w", pady=(12, 4)
+        )
         variable_sin_imagenes = tk.BooleanVar(
             value=bool(campana.get("sin_imagenes", True))
         )
         fila_imagenes = tk.Frame(marco, bg=theme.FONDO)
-        fila_imagenes.pack(fill="x", pady=5)
+        fila_imagenes.pack(fill="x", pady=4)
         tk.Checkbutton(
             fila_imagenes,
             text="No cargar imágenes de la página (ahorra datos)",
@@ -1700,7 +1736,10 @@ class MWXApp:
             activebackground=theme.FONDO,
             activeforeground=theme.TEXTO,
             selectcolor=theme.SUPERFICIE_ALT,
-            font=(self.familia, 10),
+            highlightthickness=1,
+            highlightbackground=theme.SUPERFICIE,
+            highlightcolor=theme.FOCO,
+            font=(self.familia, 9),
             anchor="w",
         ).pack(side="left")
 
@@ -1728,20 +1767,14 @@ class MWXApp:
                     imagenes.append(ruta)
             lbl_imagenes.configure(text=self._texto_imagenes(imagenes))
 
-        tk.Button(
+        theme.boton_secundario(
             marco,
-            text="Agregar imágenes",
-            command=agregar_imagenes,
-            bg=theme.SUPERFICIE,
-            fg=theme.TEXTO,
-            activebackground=theme.SUPERFICIE_ALT,
-            activeforeground=theme.TEXTO,
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            font=(self.familia, 10),
+            "Agregar imágenes",
+            agregar_imagenes,
+            familia=self.familia,
+            tamano=10,
             padx=14,
-            pady=6,
+            pady=8,
         ).pack(anchor="w")
 
         def guardar() -> None:
@@ -1773,46 +1806,32 @@ class MWXApp:
                 aviso="Se aplicó la configuración del panel."
             )
 
-        tk.Button(
+        theme.boton_secundario(
             botones,
-            text="Usar configuración del panel",
-            command=usar_config_panel,
-            bg=theme.SUPERFICIE,
-            fg=theme.TEXTO_SEC,
-            activebackground=theme.SUPERFICIE_ALT,
-            activeforeground=theme.TEXTO,
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            font=(self.familia, 9),
+            "Usar configuración del panel",
+            usar_config_panel,
+            familia=self.familia,
+            tamano=10,
             padx=12,
-            pady=7,
+            pady=8,
         ).pack(side="left")
-        theme.boton(
+        theme.boton_primario(
             botones,
             "Guardar",
             guardar,
-            color=theme.ACENTO,
-            color_hover=theme.ACENTO_HOVER,
             familia=self.familia,
-            tamano=11,
+            tamano=10,
             padx=18,
-            pady=7,
+            pady=10,
         ).pack(side="right")
-        tk.Button(
+        theme.boton_secundario(
             botones,
-            text="Cancelar",
-            command=self._cerrar_ajustes,
-            bg=theme.SUPERFICIE,
-            fg=theme.TEXTO_SEC,
-            activebackground=theme.SUPERFICIE_ALT,
-            activeforeground=theme.TEXTO,
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            font=(self.familia, 10),
+            "Cancelar",
+            self._cerrar_ajustes,
+            familia=self.familia,
+            tamano=10,
             padx=16,
-            pady=7,
+            pady=10,
         ).pack(side="right", padx=(0, 8))
         ventana.protocol("WM_DELETE_WINDOW", self._cerrar_ajustes)
         ventana.bind("<Escape>", lambda _e: self._cerrar_ajustes())
@@ -1865,11 +1884,16 @@ class MWXApp:
             return
         campana = runner.config_efectiva(self.perfil, self.ajustes)
         cuentas = self.perfil.get("cuentas") or []
-        puede = bool(cuentas) and bool(
-            campana["hashtags"]
-            or campana["contexto"]
-            or campana["narrativa"]
-            or campana["urls"]
+        diagnostico = runner.diagnostico_cuentas(self.perfil)
+        puede = (
+            bool(cuentas)
+            and bool(
+                campana["hashtags"]
+                or campana["contexto"]
+                or campana["narrativa"]
+                or campana["urls"]
+            )
+            and int(diagnostico.get("usadas") or 0) > 0
         )
         if not puede:
             self._inicio_pendiente = False
@@ -1902,28 +1926,40 @@ class MWXApp:
         )
 
         centro = tk.Frame(self.contenedor, bg=theme.FONDO)
-        centro.pack(fill="both", expand=True, padx=60, pady=40)
+        centro.pack(fill="both", expand=True, padx=36, pady=(26, 20))
 
+        cabecera = tk.Frame(centro, bg=theme.FONDO)
+        cabecera.pack(fill="x")
         tk.Label(
-            centro,
+            cabecera,
+            text="MWX APP",
+            bg=theme.FONDO,
+            fg=theme.ACENTO,
+            font=(self.familia, 15, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            cabecera,
             text="Campaña en curso",
             bg=theme.FONDO,
             fg=theme.TEXTO,
             font=(self.familia, 22, "bold"),
-        ).pack(anchor="w")
+        ).pack(side="left", padx=(14, 0))
         tk.Label(
             centro,
             text="No cierres esta ventana. Puedes seguir el avance aquí.",
             bg=theme.FONDO,
             fg=theme.TEXTO_SEC,
             font=(self.familia, 10),
-        ).pack(anchor="w", pady=(4, 20))
+        ).pack(anchor="w", pady=(4, 16))
+
+        tarjeta_progreso = theme.tarjeta(centro)
+        tarjeta_progreso.pack(fill="x", pady=(0, 12))
 
         self._barra_total = total_estimado
         if total_estimado > 0:
             self._barra_modo = "determinate"
             self._barra = ttk.Progressbar(
-                centro,
+                tarjeta_progreso,
                 orient="horizontal",
                 mode="determinate",
                 maximum=total_estimado,
@@ -1932,40 +1968,34 @@ class MWXApp:
         else:
             self._barra_modo = "indeterminate"
             self._barra = ttk.Progressbar(
-                centro, orient="horizontal", mode="indeterminate"
+                tarjeta_progreso, orient="horizontal", mode="indeterminate"
             )
         self._barra.pack(fill="x")
         if self._barra_modo == "indeterminate":
             self._barra.start(15)
 
-        fila = tk.Frame(centro, bg=theme.FONDO)
+        fila = tk.Frame(tarjeta_progreso, bg=theme.SUPERFICIE)
         fila.pack(fill="x", pady=(10, 0))
         self._lbl_progreso = tk.Label(
             fila,
             text="Preparando la campaña...",
-            bg=theme.FONDO,
+            bg=theme.SUPERFICIE,
             fg=theme.TEXTO,
             font=(self.familia, 12, "bold"),
         )
         self._lbl_progreso.pack(side="left")
         self._lbl_tiempo = tk.Label(
             fila,
-            text="⏱ 00:00",
-            bg=theme.FONDO,
+            text="00:00",
+            bg=theme.SUPERFICIE,
             fg=theme.TEXTO_SEC,
             font=(self.familia, 11),
         )
         self._lbl_tiempo.pack(side="right")
 
-        tarjeta = self._tarjeta(centro)
-        tarjeta.pack(fill="x", pady=(18, 18))
-        tk.Label(
-            tarjeta,
-            text="Últimas publicaciones",
-            bg=theme.SUPERFICIE,
-            fg=theme.TEXTO,
-            font=(self.familia, 11, "bold"),
-        ).pack(anchor="w")
+        tarjeta = theme.tarjeta(centro)
+        tarjeta.pack(fill="x", pady=(0, 12))
+        theme.etiqueta_seccion(tarjeta, "Últimas publicaciones").pack(anchor="w")
         self._lbl_eventos = []
         for _ in range(5):
             etiqueta = tk.Label(
@@ -1979,28 +2009,27 @@ class MWXApp:
             etiqueta.pack(fill="x", pady=2)
             self._lbl_eventos.append(etiqueta)
 
+        pie = tk.Frame(centro, bg=theme.FONDO)
+        pie.pack(fill="x")
         self._lbl_estado_corrida = tk.Label(
-            centro,
+            pie,
             text="La campaña se está ejecutando.",
             bg=theme.FONDO,
             fg=theme.TEXTO_SEC,
             font=(self.familia, 10),
         )
-        self._lbl_estado_corrida.pack(anchor="w", pady=(0, 14))
+        self._lbl_estado_corrida.pack(side="left")
 
-        self._boton_detener = theme.boton(
-            centro,
-            "⛔  Detener",
+        self._boton_detener = theme.boton_peligro(
+            pie,
+            "Detener",
             self._detener_campana,
-            color=theme.PELIGRO,
-            color_hover=theme.PELIGRO_HOVER,
-            color_texto="#FFFFFF",
             familia=self.familia,
-            tamano=13,
-            padx=28,
+            tamano=11,
+            padx=24,
             pady=10,
         )
-        self._boton_detener.pack(anchor="w")
+        self._boton_detener.pack(side="right")
 
         self._tick_tiempo()
 
@@ -2011,7 +2040,7 @@ class MWXApp:
         if etiqueta is not None:
             try:
                 etiqueta.configure(
-                    text=f"⏱ {_formato_tiempo(time.monotonic() - self._inicio_ts)}"
+                    text=f"{_formato_tiempo(time.monotonic() - self._inicio_ts)}"
                 )
             except tk.TclError:
                 return
@@ -2149,14 +2178,21 @@ class MWXApp:
             subtitulo = "Todo salió bien. Aquí está el resumen."
 
         centro = tk.Frame(self.contenedor, bg=theme.FONDO)
-        centro.pack(fill="both", expand=True, padx=44, pady=(28, 18))
+        centro.pack(fill="both", expand=True, padx=36, pady=(26, 18))
+        tk.Label(
+            centro,
+            text="MWX APP",
+            bg=theme.FONDO,
+            fg=theme.ACENTO,
+            font=(self.familia, 15, "bold"),
+        ).pack(anchor="w")
         tk.Label(
             centro,
             text=titulo,
             bg=theme.FONDO,
             fg=theme.TEXTO,
-            font=(self.familia, 21, "bold"),
-        ).pack(anchor="w")
+            font=(self.familia, 24, "bold"),
+        ).pack(anchor="w", pady=(4, 0))
         tk.Label(
             centro,
             text=subtitulo,
@@ -2165,7 +2201,7 @@ class MWXApp:
             font=(self.familia, 10),
             wraplength=780,
             justify="left",
-        ).pack(anchor="w", pady=(4, 16))
+        ).pack(anchor="w", pady=(4, 14))
 
         solicitados_nav = resumen.get("navegadores_solicitados")
         usados_nav = resumen.get("navegadores_usados")
@@ -2192,12 +2228,12 @@ class MWXApp:
                 centro,
                 text=f"⚠️ {aviso_navegadores}",
                 bg=theme.SUPERFICIE_ALT,
-                fg="#F59E0B",
+                fg=theme.AVISO,
                 font=(self.familia, 10, "bold"),
                 wraplength=780,
                 justify="left",
-                padx=12,
-                pady=8,
+                padx=14,
+                pady=10,
             ).pack(fill="x", pady=(0, 12))
 
         metricas = tk.Frame(centro, bg=theme.FONDO)
@@ -2205,6 +2241,30 @@ class MWXApp:
         self._tarjeta_metrica(metricas, "Exitosas", exitosas, theme.EXITO)
         self._tarjeta_metrica(metricas, "Fallidas", fallidas, theme.PELIGRO)
         self._tarjeta_metrica(metricas, "Omitidas", omitidas, theme.SECUNDARIO)
+
+        omisiones = []
+        for clave, etiqueta in (
+            ("omitidas_sin_sesion", "sin sesión"),
+            ("omitidas_pausadas", "pausadas"),
+            ("omitidas_verificacion", "en verificación"),
+            ("omitidas_tier", "por tier/material"),
+        ):
+            try:
+                cantidad = int(resumen.get(clave) or 0)
+            except (TypeError, ValueError):
+                cantidad = 0
+            if cantidad:
+                omisiones.append(f"{cantidad} {etiqueta}")
+        if omisiones:
+            tk.Label(
+                centro,
+                text="Omitidas: " + " · ".join(omisiones),
+                bg=theme.FONDO,
+                fg=theme.TEXTO_SEC,
+                font=(self.familia, 9),
+                wraplength=780,
+                justify="left",
+            ).pack(anchor="w", pady=(0, 10))
 
         enlaces = []
         for evento in resumen.get("eventos") or []:
@@ -2222,15 +2282,20 @@ class MWXApp:
             )
         self._links = [fila["link"] for fila in enlaces]
 
-        tarjeta = self._tarjeta(centro)
+        tarjeta = theme.tarjeta(centro)
         tarjeta.pack(fill="both", expand=True, pady=(0, 14))
+        fila_titulo = tk.Frame(tarjeta, bg=theme.SUPERFICIE)
+        fila_titulo.pack(fill="x", pady=(0, 8))
+        theme.etiqueta_seccion(fila_titulo, "Publicaciones con enlace").pack(
+            side="left"
+        )
         tk.Label(
-            tarjeta,
-            text="Publicaciones con enlace",
+            fila_titulo,
+            text=f"{len(enlaces)}",
             bg=theme.SUPERFICIE,
-            fg=theme.TEXTO,
-            font=(self.familia, 11, "bold"),
-        ).pack(anchor="w", pady=(0, 8))
+            fg=theme.TEXTO_SEC,
+            font=(self.familia, 9),
+        ).pack(side="right")
 
         if enlaces:
             contenedor_tabla = tk.Frame(tarjeta, bg=theme.SUPERFICIE)
@@ -2262,7 +2327,7 @@ class MWXApp:
         else:
             tk.Label(
                 tarjeta,
-                text="No se capturaron enlaces.",
+                text="No se capturaron enlaces en esta campaña.",
                 bg=theme.SUPERFICIE,
                 fg=theme.TEXTO_SEC,
                 font=(self.familia, 10),
@@ -2279,46 +2344,41 @@ class MWXApp:
 
         botones = tk.Frame(centro, bg=theme.FONDO)
         botones.pack(fill="x", pady=(4, 0))
-        self._boton_copiar = theme.boton(
+        self._boton_copiar = theme.boton_secundario(
             botones,
-            "📋  Copiar enlaces",
+            "Copiar enlaces",
             self._copiar_enlaces,
-            color=theme.SECUNDARIO,
-            color_hover=theme.SECUNDARIO_HOVER,
-            color_texto="#FFFFFF",
             familia=self.familia,
-            tamano=11,
-            padx=18,
-            pady=9,
+            tamano=10,
+            padx=16,
+            pady=10,
         )
         self._boton_copiar.pack(side="left")
         if not self._links:
-            self._boton_copiar.configure(state="disabled", bg=theme.SUPERFICIE_ALT)
+            self._boton_copiar.configure(
+                state="disabled",
+                bg=theme.SUPERFICIE_ALT,
+                highlightbackground=theme.BORDE,
+            )
 
-        theme.boton(
+        theme.boton_primario(
             botones,
-            "▶  Volver a iniciar",
+            "Volver a iniciar",
             self.mostrar_campana,
-            color=theme.EXITO,
-            color_hover=theme.EXITO_HOVER,
             familia=self.familia,
-            tamano=11,
+            tamano=10,
             padx=18,
-            pady=9,
+            pady=10,
         ).pack(side="left", padx=10)
 
-        tk.Button(
+        theme.boton_secundario(
             botones,
-            text="Cerrar sesión",
-            command=self._cerrar_sesion,
-            bg=theme.FONDO,
-            fg=theme.TEXTO_SEC,
-            activebackground=theme.FONDO,
-            activeforeground=theme.TEXTO,
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            font=(self.familia, 10),
+            "Cerrar sesión",
+            self._cerrar_sesion,
+            familia=self.familia,
+            tamano=10,
+            padx=14,
+            pady=10,
         ).pack(side="right")
 
         if error:
@@ -2332,14 +2392,7 @@ class MWXApp:
     def _tarjeta_metrica(
         self, padre: tk.Misc, titulo: str, valor: int, color: str
     ) -> None:
-        marco = tk.Frame(
-            padre,
-            bg=theme.SUPERFICIE,
-            highlightbackground=theme.BORDE,
-            highlightthickness=1,
-            padx=18,
-            pady=12,
-        )
+        marco = theme.tarjeta(padre, padx=18, pady=12)
         marco.pack(side="left", fill="x", expand=True, padx=(0, 10))
         tk.Label(
             marco,

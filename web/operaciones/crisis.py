@@ -4,7 +4,7 @@ from web.operaciones._helpers import cuentas_por_plataforma
 
 
 def render(usuario: dict):
-    cabecera("💬 CRISIS: RESPUESTAS", "Respuestas a tweets en situaciones de crisis")
+    cabecera("Crisis: respuestas", "Respuestas a tweets en situaciones de crisis")
     
     cuentas = cuentas_por_plataforma("twitter")
     if not cuentas:

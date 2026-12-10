@@ -132,7 +132,7 @@ def _pares_conteo(datos) -> list:
 
 
 def render(usuario: dict):
-    cabecera("🚨 SISTEMA DE ALERTAS", "Monitoreo y vigilancia por cliente")
+    cabecera("Sistema de alertas", "Monitoreo y vigilancia por cliente")
 
     st.markdown("## Resumen General")
 

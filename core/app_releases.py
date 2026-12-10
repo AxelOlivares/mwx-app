@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Releases del ejecutable MWX APP (descarga + actualizacion remota).
+"""Releases de los ejecutables MWX APP y MWX BRANDING (descarga + actualizacion).
 
 El ejecutable vive en la maquina del cliente, pero el paquete publicado se
 guarda en la BASE DE DATOS (tabla `app_releases`) para que la API lo sirva sin
@@ -14,27 +14,36 @@ Reglas de esta capa (mismo estilo defensivo que `core/app_imagenes.py`):
   `empaquetar_dist` usan SELECT sin la columna `contenido` (evita cargar el ZIP
   completo de ~34 MB); solo `leer_release` lo carga.
 - **UPSERT por version**: publicar una version existente la REEMPLAZA.
-- **Plataformas sin migracion de esquema**: la columna `version` es UNIQUE y
-  lleva el sufijo de la plataforma (`1.1.4` = Windows, `1.1.4-mac-arm64`,
-  `1.1.4-mac-intel`). `plataforma_de_version` deduce la plataforma del texto.
+- **Dos apps, una tabla (sin migracion de esquema)**: la columna `version` es
+  UNIQUE. MWX APP usa la version tal cual (`1.1.4` = Windows,
+  `1.1.4-mac-arm64`, `1.1.4-mac-intel`); MWX BRANDING usa el PREFIJO
+  `branding-` (`branding-1.0.0`). `plataforma_de_version` devuelve
+  `"branding"` para esas versiones y `_condicion_plataforma` filtra
+  `version ILIKE 'branding%'`. La consulta de `windows` EXCLUYE branding, asi
+  el auto-updater de MWX APP nunca descarga el paquete de MWX BRANDING.
 - **Retencion**: al publicar se conservan solo los 2 releases mas recientes por
-  `id` DE CADA PLATAFORMA (windows, mac-arm64, mac-intel, mac); publicar un Mac
-  nunca borra el release vigente de Windows (nunca se borra el recien
-  publicado).
+  `id` DE CADA PLATAFORMA/APP (windows, mac-arm64, mac-intel, mac, branding);
+  publicar un Mac o un branding nunca borra el release vigente de Windows
+  (nunca se borra el recien publicado).
 - Solo SQLAlchemy + stdlib (sin FastAPI, sin Streamlit). `AppRelease` y
   `get_db_session` se importan DENTRO de las funciones (sin ciclos).
 
-API PUBLICA (nombres y firmas CONGELADOS):
+API PUBLICA (nombres CONGELADOS; los kwargs nuevos van SIEMPRE al final con
+default = comportamiento historico de MWX APP):
 
-    version_actual() -> str
-    empaquetar_dist(origen="dist/MWX APP", destino="data/releases", version="") -> dict
-    publicar_release(contenido, version, obligatorio=True, notas="", filename="") -> dict
-    publicar_release_desde_archivo(ruta, version="", obligatorio=True, notas="") -> dict
+    version_actual(app="mwx_app") -> str
+    empaquetar_dist(origen="dist/MWX APP", destino="data/releases", version="", app="mwx_app") -> dict
+    publicar_release(contenido, version, obligatorio=True, notas="", filename="", app="mwx_app") -> dict
+    publicar_release_desde_archivo(ruta, version="", obligatorio=True, notas="", app="mwx_app") -> dict
     plataforma_de_version(version) -> str
     ultimo_release(plataforma="") -> dict
     leer_release(version="", plataforma="") -> dict
     listar_releases(limite=5, plataforma="") -> list[dict]
     borrar_release(version) -> dict
+
+Para branding se usa la misma via de `plataforma` (`ultimo_release("branding")`,
+`leer_release("", "branding")`, `listar_releases(plataforma="branding")`) o la
+version explicita (`leer_release("branding-1.0.0")`).
 """
 from __future__ import annotations
 
@@ -67,6 +76,7 @@ _MAX_BYTES = 150 * 1024 * 1024  # 150 MB
 
 # Nombre del paquete que se agrega al ZIP si la carpeta de origen no lo trae.
 _NOMBRE_EXE = "mwx app.exe"
+_NOMBRE_EXE_BRANDING = "mwx branding.exe"
 
 # Texto que se agrega al ZIP cuando la carpeta de origen no trae LEEME.txt.
 _LEEME = (
@@ -82,7 +92,23 @@ _LEEME = (
     '"Mas informacion" > "Ejecutar de todas formas".\r\n'
 )
 
+_LEEME_BRANDING = (
+    "MWX BRANDING\r\n"
+    "============\r\n"
+    "\r\n"
+    "1. Extrae TODO el contenido de este ZIP en una carpeta "
+    "(no lo ejecutes desde dentro del ZIP).\r\n"
+    '2. Abre "MWX BRANDING.exe".\r\n'
+    "3. Necesitas Google Chrome instalado e Internet para iniciar sesion y "
+    "brandear tus cuentas.\r\n"
+    "4. Si Windows SmartScreen muestra una advertencia, elige "
+    '"Mas informacion" > "Ejecutar de todas formas".\r\n'
+)
+
 _PATRON_VERSION_ZIP = re.compile(r"^MWX-APP-(.+)\.zip$", re.IGNORECASE)
+_PATRON_VERSION_ZIP_BRANDING = re.compile(
+    r"^MWX-BRANDING-(.+)\.zip$", re.IGNORECASE
+)
 
 
 # ---------------------------------------------------------------------------
@@ -172,12 +198,50 @@ def _columnas_meta(AppRelease):
 
 
 def _version_desde_nombre(filename: str) -> str:
-    """Extrae la version de `MWX-APP-<version>.zip`; "" si no coincide."""
+    """Extrae la version de `MWX-APP-<version>.zip` o
+    `MWX-BRANDING-<version>.zip` (sin el prefijo `branding-`, que lo agrega
+    `publicar_release`); "" si no coincide. Nunca lanza."""
     try:
-        coincidencia = _PATRON_VERSION_ZIP.match(_texto(filename))
-        return _texto(coincidencia.group(1)) if coincidencia else ""
+        texto = _texto(filename)
+        for patron in (_PATRON_VERSION_ZIP_BRANDING, _PATRON_VERSION_ZIP):
+            coincidencia = patron.match(texto)
+            if coincidencia:
+                return _texto(coincidencia.group(1))
+        return ""
     except Exception:
         return ""
+
+
+def _es_zip_branding(filename: str) -> bool:
+    """True si el nombre es `MWX-BRANDING-<version>.zip` (case-insensitive)."""
+    try:
+        return bool(_PATRON_VERSION_ZIP_BRANDING.match(_texto(filename)))
+    except Exception:
+        return False
+
+
+def _app_normalizada(app) -> str:
+    """Normaliza la app: `"branding"` o `"mwx_app"` (default historico).
+
+    Acepta `branding`, `mwx-branding`, `mwx_branding` y variantes con espacios
+    o mayusculas. Cualquier otro valor (incluido None/"") -> `"mwx_app"`.
+    Nunca lanza."""
+    texto = _texto(app).lower().replace(" ", "").replace("_", "-")
+    return "branding" if "branding" in texto else "mwx_app"
+
+
+def _version_branding(version) -> str:
+    """Version de branding con el prefijo unico: `1.0.0` -> `branding-1.0.0`.
+
+    Si ya trae el prefijo (sin distinguir mayusculas) lo conserva una sola vez
+    en minusculas; recorta el resultado final a 50 caracteres. "" si la version
+    viene vacia. Nunca lanza."""
+    texto = _texto(version).replace(" ", "")
+    if not texto:
+        return ""
+    if texto.lower().startswith("branding-"):
+        texto = texto[len("branding-"):]
+    return ("branding-" + texto)[:50]
 
 
 def _es_zip(datos: bytes) -> bool:
@@ -192,8 +256,10 @@ def _es_zip(datos: bytes) -> bool:
 # Plataformas (sin migracion de esquema: el sufijo de `version` la define)
 # ---------------------------------------------------------------------------
 def plataforma_de_version(version) -> str:
-    """Plataforma de un release segun su `version` (Windows por defecto).
+    """Plataforma/app de un release segun su `version` (Windows por defecto).
 
+    - Contiene/empieza con `branding` -> `"branding"` (se comprueba ANTES de
+      `mac`: `branding-1.0.0` nunca puede confundirse con un Mac).
     - Contiene `mac-arm64` / `mac_arm64` (o `macarm64`) -> `"mac-arm64"`.
     - Contiene `mac-intel` / `mac_intel` / `x86_64` -> `"mac-intel"`.
     - Cualquier otro texto con `mac` -> `"mac"`.
@@ -206,6 +272,8 @@ def plataforma_de_version(version) -> str:
         return "windows"
     if not texto:
         return "windows"
+    if "branding" in texto:
+        return "branding"
     compacto = texto.replace("_", "-")
     if "mac-arm64" in compacto or "macarm64" in compacto:
         return "mac-arm64"
@@ -222,30 +290,42 @@ def plataforma_de_version(version) -> str:
 
 
 def _normalizar_plataforma(plataforma) -> str:
-    """Normaliza el filtro: "" (todas) o windows/mac-arm64/mac-intel/mac.
+    """Normaliza el filtro: "" (todas) o windows/mac-arm64/mac-intel/mac/branding.
 
     Acepta `_` como separador (`mac_arm64` -> `mac-arm64`) y aliases
-    `all`/`todas`/`todos` que equivalen a "" (sin filtro). Un valor no
-    reconocido cae a "windows" (comportamiento historico: cualquier version sin
-    `mac` es Windows). Nunca lanza."""
+    `all`/`todas`/`todos` que equivalen a "" (sin filtro). `branding`,
+    `mwx-branding` y `mwx_branding` -> `"branding"`. Un valor no reconocido cae
+    a "windows" (comportamiento historico: cualquier version sin `mac` ni
+    `branding` es Windows). Nunca lanza."""
     texto = _texto(plataforma).lower().replace(" ", "")
     if texto in ("", "all", "todas", "todos"):
         return ""
+    if "branding" in texto:
+        return "branding"
     return plataforma_de_version(texto)
 
 
 def _condicion_plataforma(AppRelease, plataforma):
-    """Condicion SQLAlchemy para filtrar releases por plataforma.
+    """Condicion SQLAlchemy para filtrar releases por plataforma/app.
 
-    Devuelve None cuando no hay filtro (""/"all"). Nunca lanza."""
+    Devuelve None cuando no hay filtro (""/"all"). `windows` EXCLUYE las
+    versiones Mac Y las de branding (`branding%`), para que el auto-updater de
+    MWX APP jamas reciba el ejecutable de MWX BRANDING. Nunca lanza."""
     clave = _normalizar_plataforma(plataforma)
     if clave == "":
         return None
 
     from sqlalchemy import not_, or_
 
+    if clave == "branding":
+        return AppRelease.version.ilike("branding%")
     if clave == "windows":
-        return not_(AppRelease.version.ilike("%mac%"))
+        return not_(
+            or_(
+                AppRelease.version.ilike("%mac%"),
+                AppRelease.version.ilike("branding%"),
+            )
+        )
     if clave == "mac-arm64":
         return or_(
             AppRelease.version.ilike("%mac-arm64%"),
@@ -263,8 +343,21 @@ def _condicion_plataforma(AppRelease, plataforma):
 # ---------------------------------------------------------------------------
 # Version y empaquetado local
 # ---------------------------------------------------------------------------
-def version_actual() -> str:
-    """Version del ejecutable MWX APP (`mwx_app.__version__`); "" si no existe."""
+def version_actual(app="mwx_app") -> str:
+    """Version del ejecutable pedido; "" si el paquete no existe.
+
+    - `app="branding"` (o `mwx-branding`/`mwx_branding`) -> `mwx_branding.__version__`.
+    - Cualquier otro valor (default `"mwx_app"`) -> `mwx_app.__version__`
+      (comportamiento historico).
+
+    Nunca lanza."""
+    if _app_normalizada(app) == "branding":
+        try:
+            from mwx_branding import __version__
+
+            return _texto(__version__)
+        except Exception:
+            return ""
     try:
         from mwx_app import __version__
 
@@ -277,23 +370,32 @@ def empaquetar_dist(
     origen="dist/MWX APP",
     destino="data/releases",
     version="",
+    app="mwx_app",
 ) -> dict:
-    """Empaqueta el CONTENIDO de `origen` en `destino/MWX-APP-<version>.zip`.
+    """Empaqueta el CONTENIDO de `origen` en `destino/<PREFIX>-<version>.zip`.
 
+    - `app="mwx_app"` (default) conserva el comportamiento historico: carpeta
+      `dist/MWX APP`, ZIP `MWX-APP-<version>.zip` y ejecutable `MWX APP.exe`.
+    - `app="branding"`: si `origen` quedo en el default `"dist/MWX APP"` usa
+      `"dist/MWX BRANDING"`; si `version` viene vacia usa
+      `mwx_branding.__version__`; el ZIP es `MWX-BRANDING-<version>.zip`,
+      exige `MWX BRANDING.exe` y genera un LEEME propio.
     - El ZIP contiene lo que hay DENTRO de la carpeta de origen (sin la carpeta
       contenedora), con compresion `ZIP_DEFLATED`.
     - Si `config.json` no esta dentro del origen pero existe en la raiz del
       proyecto, se agrega al ZIP.
     - Si no hay `LEEME.txt`, se genera uno corto dentro del ZIP (extraer TODO,
       Chrome + Internet).
-    - Verifica que el ZIP contenga `MWX APP.exe` (recursivo) antes de publicar
-      localmente; si falta, borra el ZIP y devuelve `ok=False`.
+    - Verifica que el ZIP contenga el ejecutable esperado (recursivo,
+      case-insensitive) antes de publicar localmente; si falta, borra el ZIP y
+      devuelve `ok=False`.
     - Calcula sha256/tamano y escribe `destino/release.json` (metadatos sin
       contenido).
 
-    Devuelve `{"ok","zip","filename","version","sha256","tamano","error"}`.
+    Devuelve `{"ok","zip","filename","version","sha256","tamano","app","error"}`.
     Usa `core.config.resolver_ruta` (rutas relativas -> project root). Nunca
     lanza."""
+    app_txt = _app_normalizada(app)
     resultado = {
         "ok": False,
         "zip": "",
@@ -301,9 +403,13 @@ def empaquetar_dist(
         "version": "",
         "sha256": "",
         "tamano": 0,
+        "app": app_txt,
         "error": "",
     }
     try:
+        if app_txt == "branding" and _texto(origen) == "dist/MWX APP":
+            origen = "dist/MWX BRANDING"
+
         origen_path = Path(_ruta(origen))
         if not origen_path.is_dir():
             resultado["error"] = (
@@ -313,11 +419,20 @@ def empaquetar_dist(
 
         version_txt = (
             _texto(version)
-            or version_actual()
+            or version_actual(app_txt)
             or datetime.now().strftime("%Y%m%d_%H%M%S")
         )
         resultado["version"] = version_txt
-        filename = f"MWX-APP-{version_txt}.zip"
+        if app_txt == "branding":
+            filename = f"MWX-BRANDING-{version_txt}.zip"
+            nombre_exe = _NOMBRE_EXE_BRANDING
+            exe_visible = "MWX BRANDING.exe"
+            leeme = _LEEME_BRANDING
+        else:
+            filename = f"MWX-APP-{version_txt}.zip"
+            nombre_exe = _NOMBRE_EXE
+            exe_visible = "MWX APP.exe"
+            leeme = _LEEME
         resultado["filename"] = filename
 
         destino_path = Path(_ruta(destino))
@@ -362,15 +477,15 @@ def empaquetar_dist(
                 for n in nombres
             ):
                 try:
-                    zf.writestr("LEEME.txt", _LEEME)
+                    zf.writestr("LEEME.txt", leeme)
                     nombres.append("LEEME.txt")
                 except Exception:
                     pass
 
         # Verificar el ejecutable ANTES de publicar localmente.
         tiene_exe = any(
-            nombre.lower() == _NOMBRE_EXE
-            or nombre.lower().endswith("/" + _NOMBRE_EXE)
+            nombre.lower() == nombre_exe
+            or nombre.lower().endswith("/" + nombre_exe)
             for nombre in nombres
         )
         if not tiene_exe:
@@ -381,7 +496,7 @@ def empaquetar_dist(
             resultado["zip"] = ""
             resultado["filename"] = ""
             resultado["error"] = (
-                "el zip no contiene 'MWX APP.exe' (revisa que el ejecutable "
+                f"el zip no contiene '{exe_visible}' (revisa que el ejecutable "
                 f"exista dentro de {origen_path})"
             )
             return resultado
@@ -425,19 +540,27 @@ def publicar_release(
     obligatorio=True,
     notas="",
     filename="",
+    app="mwx_app",
 ) -> dict:
     """Inserta o ACTUALIZA (UPSERT por version) un release en `app_releases`.
 
     - Valida que `contenido` sea bytes de un ZIP entre 1 KB y 150 MB.
     - Calcula sha256/tamano, recorta `notas` a 4000 y `filename` a 200
       (`MWX-APP-<version>.zip` si viene vacio).
+    - `app="branding"`: normaliza la version a `branding-<v>` (si no trae ya el
+      prefijo) y el filename por defecto a `MWX-BRANDING-<v>.zip`. El resto de
+      `app` conserva el comportamiento historico de MWX APP.
     - Si la version ya existe la reemplaza (mismo `id`); al final conserva solo
-      los 2 releases mas recientes por `id` DE CADA PLATAFORMA (windows,
-      mac-arm64, mac-intel, mac) y nunca borra el recien publicado. Publicar un
-      Mac no afecta al release vigente de Windows.
+      los 2 releases mas recientes por `id` DE CADA PLATAFORMA/APP (windows,
+      mac-arm64, mac-intel, mac, branding) y nunca borra el recien publicado.
+      Publicar un Mac o un branding no afecta al release vigente de Windows.
 
     Devuelve `{"ok","version","sha256","tamano","error"}`. Nunca lanza."""
-    version_txt = _texto(version)[:50]
+    app_txt = _app_normalizada(app)
+    if app_txt == "branding":
+        version_txt = _version_branding(version)
+    else:
+        version_txt = _texto(version)[:50]
     resultado = {
         "ok": False,
         "version": version_txt,
@@ -470,7 +593,16 @@ def publicar_release(
         sha = _sha256(datos)
         resultado["sha256"] = sha
 
-        name = _texto(filename)[:200] or f"MWX-APP-{version_txt}.zip"
+        if app_txt == "branding":
+            version_sin_prefijo = (
+                version_txt[len("branding-"):]
+                if version_txt.startswith("branding-")
+                else version_txt
+            )
+            nombre_por_defecto = f"MWX-BRANDING-{version_sin_prefijo}.zip"
+        else:
+            nombre_por_defecto = f"MWX-APP-{version_txt}.zip"
+        name = _texto(filename)[:200] or nombre_por_defecto
         notas_txt = _texto(notas)[:4000]
 
         from sqlalchemy import delete, select
@@ -554,12 +686,16 @@ def publicar_release_desde_archivo(
     version="",
     obligatorio=True,
     notas="",
+    app="mwx_app",
 ) -> dict:
     """Publica en la BD el ZIP indicado por `ruta` (ver `publicar_release`).
 
     Si `version` viene vacia se intenta deducir del nombre
-    `MWX-APP-<version>.zip`; si tampoco, se usa `version_actual()`.
+    `MWX-APP-<version>.zip` o `MWX-BRANDING-<version>.zip`; si tampoco, se usa
+    `version_actual(app)`. Si `app` no se especifica y el nombre del archivo es
+    `MWX-BRANDING-*.zip`, se detecta `app="branding"` automaticamente.
     Devuelve el mismo dict que `publicar_release`. Nunca lanza."""
+    app_txt = _app_normalizada(app)
     version_txt = _texto(version)
     try:
         ruta_path = Path(_ruta(ruta))
@@ -571,11 +707,13 @@ def publicar_release_desde_archivo(
                 "tamano": 0,
                 "error": f"no existe el archivo: {ruta_path}",
             }
+        if app_txt == "mwx_app" and _es_zip_branding(ruta_path.name):
+            app_txt = "branding"
         datos = ruta_path.read_bytes()
         version_txt = (
             version_txt
             or _version_desde_nombre(ruta_path.name)
-            or version_actual()
+            or version_actual(app_txt)
         )
         return publicar_release(
             datos,
@@ -583,6 +721,7 @@ def publicar_release_desde_archivo(
             obligatorio=obligatorio,
             notas=notas,
             filename=ruta_path.name,
+            app=app_txt,
         )
     except Exception as e:
         return {
@@ -602,10 +741,12 @@ def ultimo_release(plataforma="") -> dict:
 
     - `plataforma` vacio o "all" -> el mas reciente global (comportamiento
       historico).
-    - "windows" -> ultimo `version` SIN "mac" (case-insensitive).
+    - "windows" -> ultimo `version` SIN "mac" NI branding (case-insensitive).
     - "mac-arm64" -> ultimo `version` con `%mac-arm64%` (o `%mac_arm64%`).
     - "mac-intel" -> ultimo `version` con `%mac-intel%` (o `%mac_intel%`).
     - "mac" -> ultimo `version` con `%mac%`.
+    - "branding" (o `mwx-branding`/`mwx_branding`) -> ultimo `version` con
+      prefijo `branding%` (MWX BRANDING).
 
     Claves: `disponible, version, obligatorio, notas, sha256, tamano, filename,
     fecha` (fecha ISO o ""). Sin releases de esa plataforma o ante error ->
@@ -634,9 +775,10 @@ def leer_release(version="", plataforma="") -> dict:
     """Metadatos + `contenido` (bytes) del release pedido o del mas reciente.
 
     - `version` vacia -> resuelve primero `ultimo_release(plataforma)` y lee esa
-      version (asi Mac y Windows bajan SU propio ZIP).
+      version (asi Mac, Windows y branding bajan SU propio ZIP;
+      `leer_release("", "branding")` devuelve el ultimo de MWX BRANDING).
     - `version` explicita -> se ignora `plataforma` y se lee esa version (ya es
-      unica y contiene el sufijo).
+      unica y contiene el sufijo o el prefijo `branding-`).
 
     Si no existe devuelve `{"disponible": False, "contenido": b""}`. Nunca
     lanza."""
@@ -686,7 +828,8 @@ def listar_releases(limite=5, plataforma="") -> list:
     """Ultimos releases (metadatos SIN contenido), del mas nuevo al mas viejo.
 
     `plataforma` vacio = todos (comportamiento historico); con un valor usa la
-    misma regla de `ultimo_release` (windows / mac-arm64 / mac-intel / mac).
+    misma regla de `ultimo_release` (windows / mac-arm64 / mac-intel / mac /
+    branding).
     `limite` default 5 (si viene invalido o <= 0 se usa 5). Ante cualquier
     error devuelve []. Nunca lanza."""
     try:

@@ -3,6 +3,7 @@ import json
 import os
 import random
 import re
+import threading
 import unicodedata
 
 import openai
@@ -888,6 +889,13 @@ def generar_variaciones_locales_diversas(
     return aceptados[:n]
 
 
+# openai 0.28 NO es thread-safe: varias llamadas concurrentes (posts, citas y
+# comentarios en paralelo) pueden compartir el estado global y tumbar el
+# proceso. Un lock global serializa SOLO la llamada HTTP; el resto del trabajo
+# local sigue en paralelo.
+_OPENAI_CHAT_LOCK = threading.Lock()
+
+
 class GeneradorContenido:
     def __init__(self):
         self.ultimo_error = ""
@@ -907,27 +915,28 @@ class GeneradorContenido:
         """
         api_key, api_base = _config_openai()
         try:
-            if hasattr(openai, "OpenAI"):  # openai >= 1.0
-                client = openai.OpenAI(
-                    **_opciones_cliente_openai(api_key, api_base)
-                )
-                response = client.chat.completions.create(
+            with _OPENAI_CHAT_LOCK:
+                if hasattr(openai, "OpenAI"):  # openai >= 1.0
+                    client = openai.OpenAI(
+                        **_opciones_cliente_openai(api_key, api_base)
+                    )
+                    response = client.chat.completions.create(
+                        model="gpt-4o-mini",
+                        messages=[{"role": "user", "content": prompt}],
+                        temperature=temperature,
+                    )
+                    return (response.choices[0].message.content or "").strip()
+
+                # openai 0.28.x
+                openai.api_key = api_key
+                if api_base:
+                    openai.api_base = api_base
+                response = openai.ChatCompletion.create(
                     model="gpt-4o-mini",
                     messages=[{"role": "user", "content": prompt}],
                     temperature=temperature,
                 )
                 return (response.choices[0].message.content or "").strip()
-
-            # openai 0.28.x
-            openai.api_key = api_key
-            if api_base:
-                openai.api_base = api_base
-            response = openai.ChatCompletion.create(
-                model="gpt-4o-mini",
-                messages=[{"role": "user", "content": prompt}],
-                temperature=temperature,
-            )
-            return (response.choices[0].message.content or "").strip()
         except Exception as e:
             self.ultimo_error = str(e)[:300]
             logger.error(f"Error llamando a OpenAI: {e}")
@@ -2538,15 +2547,13 @@ def _componer_post_local(rng, perfil_key: str, familia: str) -> str:
         return f"{arranque}{sujeto} {accion}; {comentario}."
     if perfil_key == "popular":
         marco = rng.choice((
-            f"{sujeto} {accion} y {comentario}, pa q mas",
-            f"tons {sujeto} {accion}; {comentario}",
-            f"{sujeto} {accion} y {comentario}, xq si",
-            f"k {sujeto} {accion}; {comentario}",
+            f"{sujeto} {accion} y {comentario}",
+            f"{sujeto} {accion}; {comentario}",
             f"{sujeto} {accion}, {comentario} jajaja",
+            f"Pues {sujeto} {accion}; {comentario}",
+            f"{sujeto} {accion}, {comentario}",
         ))
-        if not marco.startswith(("k ", "tons ", "xq ", "q ", "pa ")):
-            marco = marco[:1].upper() + marco[1:]
-        return marco
+        return marco[:1].upper() + marco[1:]
     return f"{sujeto} {accion}. {comentario}."
 
 
@@ -2574,7 +2581,7 @@ def _componer_comentario_local(rng, perfil_key: str, familia: str) -> str:
             f"{cierre[:1].upper() + cierre[1:]}."
         )
     if perfil_key == "popular":
-        return f"{apertura}, {remate}, pa q mas"
+        return f"{apertura}, {remate}."
     return f"{apertura}: {remate}."
 
 
@@ -2593,7 +2600,7 @@ def _generar_plantilla_local(
       piezas; tema vacio/desconocido usa los pools genericos del perfil.
     - Respeta el FORMATO del perfil: formal = 3 bloques con doble enter;
       ciudadano = 1-2 frases; popular = 1 renglon casual con faltas
-      intencionales (q/pa/xq/tons/k); generico = 1-2 frases neutras.
+      intencionales suaves (maximo 1-3); generico = 1-2 frases neutras.
     - POSTS: agrega un hashtag determinista del tema (el llamador lo reubica EN
       MEDIO y aplica el limite de 100). COMENTARIOS: sin hashtags.
     - ``evitar`` (set de palabras clave ya usadas por la MISMA cuenta/campana):
@@ -2929,10 +2936,10 @@ def limpiar_comentario_spam(texto: str) -> str:
 
 # ===================================================================== #
 # Estilos locales por REGISTRO (fallback sin OpenAI):
-# - ciudadana: persona real "sin estudios" -> malos signos de puntuacion
-#   (casi sin comas/puntos, nunca "¿"/"¡") + 4-7 errores legibles.
-# - activista: tecnico-coloquial -> 2-3 errores ortograficos leves y
-#   NUNCA signos de apertura "¿"/"¡".
+# - ciudadana: persona real que escribe rapido -> puntuacion natural y
+#   1-3 errores MUY LIGEROS (nunca caricatura).
+# - activista: tecnico-coloquial -> 0-2 errores MUY LIGEROS y NUNCA signos
+#   de apertura "¿"/"¡".
 # - politica: no se toca localmente (ortografia cuidada, maximo 1 error
 #   leve opcional permitido por el prompt).
 # ===================================================================== #
@@ -2942,90 +2949,47 @@ _MAPA_SIN_TILDES = str.maketrans({
 })
 
 # (patron_regex, reemplazo): se aplican con probabilidad por semilla.
+# SOLO abreviaturas naturales y como maximo UNA por texto (el estilo ya no
+# debe verse caricaturesco: nada de xq/tmb/k encadenadas).
 _ABREVIATURAS_CIUDADANO = (
     (r"\bque\b", "q"),
-    (r"\bporque\b", "xq"),
     (r"\bpara\b", "pa"),
-    (r"\btambién\b", "tmb"),
-    (r"\btambien\b", "tmb"),
-    (r"\bbueno\b", "weno"),
 )
 
-# Dislexias legibles (una por palabra como maximo, ver funcion).
+# Errores LEGIBLES y suaves (maximo uno o dos por texto, nunca en cada
+# palabra). Se eliminaron las deformaciones caricaturescas (haiga, jente,
+# mejico, grasias...).
 _DISLEXIAS_CIUDADANO = (
-    # h muda omitida / de mas
-    (r"\bhola\b", "ola"),
-    (r"\bhacer\b", "aser"),
-    (r"\bhace\b", "ase"),
-    (r"\bhasta\b", "asta"),
     (r"\bhay\b", "ay"),
-    # s/c/z
     (r"\bvez\b", "ves"),
-    (r"\bgracias\b", "grasias"),
-    (r"\bcasa\b", "casa"),  # testigo (no cambia, evita sobre-corregir)
-    (r"\bcansado\b", "kansado"),
-    # b/v
-    (r"\bhaber\b", "aver"),
-    (r"\ba ver\b", "aver"),
-    (r"\bvolver\b", "bolber"),
-    (r"\bbueno\b", "bueno"),  # testigo
-    # haya -> haiga (h + y/ll)
-    (r"\bhaya\b", "haiga"),
-    # y/ll
-    (r"\bllegó\b", "yego"),
-    (r"\bllego\b", "yego"),
-    (r"\bcalle\b", "caye"),
-    # g/j
-    (r"\bgente\b", "jente"),
-    (r"\bméxico\b", "mejico"),
-    (r"\bmexico\b", "mejico"),
+    (r"\bhasta\b", "asta"),
 )
 
-# Errores ORTOGRAFICOS leves del registro activista (2-3 por texto).
-# Maximo 1 por palabra; ninguno impide entender el mensaje.
+# Errores ORTOGRAFICOS leves del registro activista (0-2 por texto,
+# opcionales). Nada de aser/grasias/tmbn/jente.
 _ERRORES_ACTIVISTA = (
-    (r"\bhola\b", "ola"),
-    (r"\bhacer\b", "aser"),
-    (r"\bhace\b", "ase"),
-    (r"\bhasta\b", "asta"),
     (r"\bhay\b", "ay"),
-    (r"\bhaber\b", "aver"),
     (r"\bvez\b", "ves"),
-    (r"\bgracias\b", "grasias"),
-    (r"\btambién\b", "tmbn"),
-    (r"\btambien\b", "tmbn"),
-    (r"\bllegó\b", "yego"),
-    (r"\bllego\b", "yego"),
-    (r"\bcalle\b", "caye"),
-    (r"\bgente\b", "jente"),
+    (r"\bhasta\b", "asta"),
 )
 
-# Licencias de redes del activista (q/pa/xq/tons/k ocasionales). Solo se
-# aplican si los errores ortograficos de arriba no alcanzaron el objetivo.
+# Licencias de redes del activista: COMO MUCHO una 'q' por 'que'. Nunca
+# xq/tons/k (eso hacia que el texto pareciera caricatura).
 _LICENCIAS_ACTIVISTA = (
     (r"\bque\b", "q"),
-    (r"\bporque\b", "xq"),
-    (r"\bpara\b", "pa"),
-    (r"\bentonces\b", "tons"),
 )
 
 _MULETILLAS_CIUDADANO_INICIO = (
-    "la neta ",
-    "no manches, ",
-    "tons ",
+    "",
+    "",
+    "",
     "pues ",
-    "oigan, ",
-    "",
-    "",
 )
 
 _MULETILLAS_CIUDADANO_CIERRE = (
+    "",
+    "",
     " la neta",
-    ", no manches",
-    " tons",
-    " pues",
-    "",
-    "",
 )
 
 
@@ -3313,16 +3277,10 @@ def _error_qu_k(texto: str, evitar: set | None = None):
 # Edits genericos usados por los estilos locales (cada uno aplica como
 # maximo UNA vez por texto, sobre una palabra distinta).
 _GENERICOS_ESTILO = (
-    _error_h_muda,
-    _error_c_s,
-    _error_s_c,
-    _error_ll_y,
-    _error_bv,
-    _error_g_j,
+    # Solo el cambio z->s ("vez"->"ves"): sutil y legible. Se quitaron
+    # h muda/c_s/bv/ll_y/s_final/qu_k/que_k porque hacian que el texto
+    # pareciera una caricatura (pedido del dueño, 2026-12-09).
     _error_z_s,
-    _error_s_final,
-    _error_qu_k,
-    _error_que_k,
 )
 
 
@@ -3395,6 +3353,42 @@ def _quitar_tildes(texto: str) -> str:
         for tag in tags:
             cuerpo = cuerpo.replace("\x00", tag, 1)
         return cuerpo
+    except Exception:
+        return texto
+
+
+def _quitar_tilde_una(texto: str, rng=None) -> str:
+    """Quita la tilde de UNA sola palabra (nunca de todo el texto).
+
+    El estilo ciudadano ya NO elimina todas las tildes (eso hacia que el
+    texto pareciera caricatura): como maximo se omite una tilde en una palabra
+    larga. Nunca lanza.
+    """
+    try:
+        patron = re.compile(
+            r"\b[\wÁÉÍÓÚÜÑáéíóúüñ]*[áéíóúÁÉÍÓÚ][\wÁÉÍÓÚÜÑáéíóúüñ]*\b",
+            re.UNICODE,
+        )
+        candidatos = [
+            m
+            for m in patron.finditer(texto or "")
+            if not m.group(0).startswith("#") and len(m.group(0)) >= 4
+        ]
+        if not candidatos:
+            return texto
+        elegido = (
+            rng.choice(candidatos)
+            if rng is not None
+            else random.choice(candidatos)
+        )
+        palabra = elegido.group(0).translate(_MAPA_SIN_TILDES)
+        palabra = "".join(
+            c
+            for c in unicodedata.normalize("NFD", palabra)
+            if unicodedata.category(c) != "Mn"
+        )
+        palabra = unicodedata.normalize("NFC", palabra)
+        return texto[: elegido.start()] + palabra + texto[elegido.end():]
     except Exception:
         return texto
 
@@ -3555,13 +3549,13 @@ def _quitar_signos_por_registro(texto: str, registro) -> str:
 def _aplicar_estilo_ciudadano_local(texto: str, semilla: int = 0) -> str:
     """Humaniza un texto al registro ciudadano (fallback local, nunca lanza).
 
-    Persona real "sin estudios": aplica, con un RNG sembrado para variar entre
-    textos, 4-7 errores ortograficos legibles (sin tildes, abreviaturas
-    q/pa/xq/tons/k/tmb, dislexias b/v-s/c/z-h muda-y/ll-g/j y confusiones
-    hay/ay, haber/a ver->aver, haya->haiga), MALOS SIGNOS de puntuacion
-    (nunca "¿" ni "¡", casi sin comas ni puntos internos, "..." ocasional al
-    cierre), mayusculas inconsistentes y muletilla distinta. Maximo 1 error
-    por palabra; los hashtags se conservan intactos y bien escritos.
+    Persona real que escribe rapido en el celular: aplica, con un RNG sembrado,
+    COMO MAXIMO 1-3 errores MUY LIGEROS (una tilde omitida en UNA palabra, una
+    abreviatura 'q'/'pa', o un hay/ay, vez/ves, hasta/asta). Ya NO elimina
+    todas las tildes ni encadena deformaciones caricaturescas. Puntuacion
+    natural (nunca "¿" ni "¡", alguna coma menos, minuscula inicial de vez en
+    cuando, "..." ocasional). Maximo 1 error por palabra; los hashtags se
+    conservan intactos y bien escritos.
     """
     t = (texto or "").strip()
     if not t:
@@ -3576,102 +3570,81 @@ def _aplicar_estilo_ciudadano_local(texto: str, semilla: int = 0) -> str:
         tags = re.findall(r"#[A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ_]+", t)
         cuerpo = re.sub(r"#[A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ_]+", "\x00", t)
 
-        # 2) Sin tildes (casi siempre en ciudadano).
-        cuerpo = _quitar_tildes(cuerpo)
-
-        # 3) 4-7 errores en total: primero abreviaturas (2-3) y luego
-        #    dislexias/genericos hasta cumplir el objetivo.
-        objetivo = rng.randint(4, 7)
+        # 2) Objetivo SUAVE: 1-3 errores en todo el texto (no en cada palabra).
+        objetivo = rng.randint(1, 3)
         hechas = 0
 
-        n_abrev = min(max(1, objetivo - 1), rng.randint(2, 3))
-        candidatas = list(_ABREVIATURAS_CIUDADANO)
-        rng.shuffle(candidatas)
-        for patron, repl in candidatas:
-            if hechas >= n_abrev:
-                break
-            nuevo, n = re.subn(patron, repl, cuerpo, count=1,
-                               flags=re.IGNORECASE)
-            if n:
-                cuerpo = nuevo
-                hechas += 1
+        # 2b) Tilde omitida en UNA sola palabra (60% de las veces).
+        if rng.random() < 0.6:
+            cuerpo = _quitar_tilde_una(cuerpo, rng)
+            hechas += 1
 
-        # 'que' -> 'q' -> 'k' ocasional (cuenta como un error mas).
-        if hechas < objetivo and re.search(r"\bq\b", cuerpo):
-            if rng.random() < 0.5:
-                cuerpo = re.sub(r"\bq\b", "k", cuerpo, count=1)
-                hechas += 1
+        # 3) Como maximo UNA abreviatura natural ('q'/'pa'), 65% de las veces.
+        if hechas < objetivo and rng.random() < 0.65:
+            candidatas = list(_ABREVIATURAS_CIUDADANO)
+            rng.shuffle(candidatas)
+            for patron, repl in candidatas:
+                nuevo, n = re.subn(
+                    patron, repl, cuerpo, count=1, flags=re.IGNORECASE
+                )
+                if n:
+                    cuerpo = nuevo
+                    hechas += 1
+                    break
 
-        # 4) Dislexias variadas de la lista (una por palabra).
-        dis = list(_DISLEXIAS_CIUDADANO)
-        rng.shuffle(dis)
-        for patron, repl in dis:
-            if hechas >= objetivo:
-                break
-            if patron in (r"\bcasa\b", r"\bbueno\b"):
-                continue  # testigos, no cambian
-            nuevo, n = re.subn(patron, repl, cuerpo, count=1,
-                               flags=re.IGNORECASE)
-            if n:
-                cuerpo = nuevo
-                hechas += 1
+        # 4) Como maximo UNA confusion sutil (hay/ay, vez/ves, hasta/asta).
+        if hechas < objetivo:
+            dis = list(_DISLEXIAS_CIUDADANO)
+            rng.shuffle(dis)
+            for patron, repl in dis:
+                nuevo, n = re.subn(
+                    patron, repl, cuerpo, count=1, flags=re.IGNORECASE
+                )
+                if n:
+                    cuerpo = nuevo
+                    hechas += 1
+                    break
 
-        # 4b) Genericos hasta cumplir 4-7 (h muda, ll->y, c->s, s->c, b<->v,
-        #     que/q->k, g->j, z->s); maximo 1 error por palabra. (Tilde no
-        #     aplica: el paso 2 ya quito todas las tildes.)
-        evitar: set = set()
-        cuerpo, extra = _aplicar_genericos_estilo(
-            cuerpo, objetivo - hechas, evitar, rng
-        )
-        hechas += extra
+        # 4b) Un generico extra SOLO si aun no se llego al objetivo (z->s).
+        if hechas < objetivo:
+            evitar: set = set()
+            cuerpo, extra = _aplicar_genericos_estilo(
+                cuerpo, 1, evitar, rng
+            )
+            hechas += extra
 
-        # 5) MALOS SIGNOS: nunca "¿" ni "¡"; casi sin comas ni puntos
-        #    internos (se conserva el punto final si lo habia).
+        # 5) Puntuacion natural: nunca "¿" ni "¡"; se quita COMO MUCHO una
+        #    coma y un punto interno (no se deja el texto sin puntuacion).
         cuerpo = cuerpo.strip()
         cuerpo = cuerpo.replace("¿", "").replace("¡", "")
+        if rng.random() < 0.5:
+            cuerpo = cuerpo.replace(",", "", 1)
         termina_punto = cuerpo.endswith(".") and not cuerpo.endswith("...")
-        final = ""
-        nucleo = cuerpo
-        if termina_punto:
-            nucleo = cuerpo[:-1]
-            final = "."
-        nucleo = re.sub(
-            r",", lambda _m: "" if rng.random() < 0.85 else ",", nucleo
-        )
-        nucleo = re.sub(
-            r"(?<!\.)\.(?!\.)",
-            lambda _m: "" if rng.random() < 0.8 else ".",
-            nucleo,
-        )
-        cuerpo = (nucleo + final).strip()
+        nucleo = cuerpo[:-1] if termina_punto else cuerpo
+        if rng.random() < 0.5:
+            nucleo = re.sub(r"(?<!\.)\.(?!\.)", "", nucleo, count=1)
+        cuerpo = (nucleo + ("." if termina_punto else "")).strip()
 
-        # 6) Mayusculas/minusculas inconsistentes: inicio en minuscula
-        #    frecuente + una palabra en MAYUSCULA suelta para enfasis.
-        if cuerpo and rng.random() < 0.85:
+        # 6) Toque humano suave: minuscula inicial de vez en cuando (20%),
+        #    sin palabras en MAYUSCULA porque eso hacia el texto mas raro.
+        if cuerpo and rng.random() < 0.2:
             cuerpo = cuerpo[0].lower() + cuerpo[1:]
-        if cuerpo and rng.random() < 0.35:
-            palabras = cuerpo.split()
-            if len(palabras) >= 3:
-                idx = rng.randrange(1, len(palabras))
-                limpia = re.sub(r"[^\wñÑ]", "", palabras[idx])
-                if len(limpia) >= 3 and not limpia.startswith("\x00"):
-                    palabras[idx] = palabras[idx].upper()
-                    cuerpo = " ".join(palabras)
 
-        # 7) Muletilla de apertura/cierre distinta por semilla (variacion).
-        apertura = rng.choice(_MULETILLAS_CIUDADANO_INICIO)
-        cierre = rng.choice(_MULETILLAS_CIUDADANO_CIERRE)
-        if apertura and not cuerpo.lower().startswith(apertura.strip()[:4]):
-            cuerpo = f"{apertura}{cuerpo}"
-        if cierre and cierre.strip() not in cuerpo.lower()[-20:]:
-            cuerpo = f"{cuerpo}{cierre}"
-        # Limpieza de puntuacion duplicada ("., " / ",.") tras la muletilla.
-        cuerpo = re.sub(r"([.!?])\s*,", r"\1", cuerpo)
-        cuerpo = re.sub(r",\s*([.!?])", r"\1", cuerpo)
+        # 7) Muletilla de apertura/cierre SOLO de vez en cuando (35%).
+        if rng.random() < 0.35:
+            apertura = rng.choice(_MULETILLAS_CIUDADANO_INICIO)
+            cierre = rng.choice(_MULETILLAS_CIUDADANO_CIERRE)
+            if apertura and not cuerpo.lower().startswith(apertura.strip()[:4]):
+                cuerpo = f"{apertura}{cuerpo}"
+            if cierre and cierre.strip() not in cuerpo.lower()[-20:]:
+                cuerpo = f"{cuerpo}{cierre}"
+            # Limpieza de puntuacion duplicada tras la muletilla.
+            cuerpo = re.sub(r"([.!?])\s*,", r"\1", cuerpo)
+            cuerpo = re.sub(r",\s*([.!?])", r"\1", cuerpo)
 
-        # 8) "..." ocasional al cierre (a veces, modo sin estudios).
+        # 8) "..." ocasional al cierre (15%, sin abusar).
         cuerpo = cuerpo.rstrip()
-        if cuerpo and rng.random() < 0.35:
+        if cuerpo and rng.random() < 0.15:
             if cuerpo.endswith(".") and not cuerpo.endswith("..."):
                 cuerpo = cuerpo[:-1] + "..."
             elif not cuerpo.endswith((".", "!", "?", "…")):
@@ -3691,12 +3664,12 @@ def _aplicar_estilo_ciudadano_local(texto: str, semilla: int = 0) -> str:
 def _aplicar_estilo_activista_local(texto: str, semilla: int = 0) -> str:
     """Humaniza un texto al registro activista (fallback local, nunca lanza).
 
-    Tecnico-coloquial: aplica EXACTAMENTE 2-3 errores ortograficos leves
-    (tildes omitidas, hay->ay, haber->aver, vez->ves, hacer->aser,
-    gracias->grasias, tambien->tmbn, b/v suave, q/pa/xq/tons/k ocasionales),
-    maximo 1 por palabra, y ELIMINA los signos de apertura "¿" y "¡" (los
-    cierres "?" y "!" se conservan). El mensaje sigue siendo legible y los
-    hashtags se conservan intactos y bien escritos.
+    Tecnico-coloquial: aplica COMO MAXIMO 1-2 errores MUY LIGEROS y opcionales
+    (hay->ay, vez->ves, hasta->asta o una tilde omitida); si el texto sale
+    limpio, esta bien. Ya no encadena aser/grasias/tmbn/jente ni xq/tons/k.
+    Elimina los signos de apertura "¿" y "¡" (los cierres "?" y "!" se
+    conservan). El mensaje sigue siendo legible y los hashtags se conservan
+    intactos y bien escritos.
     """
     t = (texto or "").strip()
     if not t:
@@ -3711,47 +3684,46 @@ def _aplicar_estilo_activista_local(texto: str, semilla: int = 0) -> str:
         tags = re.findall(r"#[A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ_]+", t)
         cuerpo = re.sub(r"#[A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ_]+", "\x00", t)
 
-        # 2) Exactamente 2-3 errores: primero los ORTOGRAFICOS (obligatorios)
-        #    y solo si no alcanzan, licencias q/pa/xq/tons y genericos.
-        objetivo = rng.randint(2, 3)
+        # 2) Objetivo SUAVE y OPCIONAL: 0-2 errores.
+        objetivo = rng.randint(0, 2)
         hechas = 0
 
-        candidatos = list(_ERRORES_ACTIVISTA)
-        rng.shuffle(candidatos)
-        for patron, repl in candidatos:
-            if hechas >= objetivo:
-                break
-            nuevo, n = re.subn(patron, repl, cuerpo, count=1,
-                               flags=re.IGNORECASE)
-            if n:
-                cuerpo = nuevo
-                hechas += 1
+        # 2b) A veces una sola tilde omitida.
+        if objetivo and rng.random() < 0.5:
+            cuerpo = _quitar_tilde_una(cuerpo, rng)
+            hechas += 1
 
-        # Genericos (con tilde como ultimo recurso de ortografia).
-        evitar: set = set()
-        cuerpo, extra = _aplicar_genericos_estilo(
-            cuerpo, objetivo - hechas, evitar, rng, incluir_tilde=True
-        )
-        hechas += extra
+        # 3) Confusiones sutiles (hay/ay, vez/ves, hasta/asta).
+        if hechas < objetivo:
+            candidatos = list(_ERRORES_ACTIVISTA)
+            rng.shuffle(candidatos)
+            for patron, repl in candidatos:
+                nuevo, n = re.subn(
+                    patron, repl, cuerpo, count=1, flags=re.IGNORECASE
+                )
+                if n:
+                    cuerpo = nuevo
+                    hechas += 1
+                    break
 
-        # Licencias de redes al final: solo si los errores ortograficos y los
-        # genericos no alcanzaron (el activista no debe vivir de q/pa/xq/tons).
-        licencias = list(_LICENCIAS_ACTIVISTA)
-        rng.shuffle(licencias)
-        for patron, repl in licencias:
-            if hechas >= objetivo:
-                break
-            nuevo, n = re.subn(patron, repl, cuerpo, count=1,
-                               flags=re.IGNORECASE)
-            if n:
-                cuerpo = nuevo
-                hechas += 1
+        # 4) Una licencia 'q' por 'que' COMO MAXIMO y solo si aun falta.
+        if hechas < objetivo and rng.random() < 0.3:
+            licencias = list(_LICENCIAS_ACTIVISTA)
+            rng.shuffle(licencias)
+            for patron, repl in licencias:
+                nuevo, n = re.subn(
+                    patron, repl, cuerpo, count=1, flags=re.IGNORECASE
+                )
+                if n:
+                    cuerpo = nuevo
+                    hechas += 1
+                    break
 
-        # 3) PROHIBIDO abrir signos: nunca "¿" ni "¡" (cierres intactos).
+        # 5) PROHIBIDO abrir signos: nunca "¿" ni "¡" (cierres intactos).
         cuerpo = cuerpo.replace("¿", "").replace("¡", "")
         cuerpo = re.sub(r"[ \t]{2,}", " ", cuerpo)
 
-        # 4) Restaura hashtags intactos.
+        # 6) Restaura hashtags intactos.
         for tag in tags:
             cuerpo = cuerpo.replace("\x00", tag, 1)
         cuerpo = cuerpo.replace("\x00", "").strip()
@@ -3764,8 +3736,8 @@ def _aplicar_estilo_activista_local(texto: str, semilla: int = 0) -> str:
 def _humanizar_por_registro(texto: str, registro, semilla: int = 0) -> str:
     """Aplica el estilo local del REGISTRO (nunca lanza).
 
-    - "ciudadana" -> modo humano completo (4-7 errores + malos signos).
-    - "activista" -> 2-3 errores ortograficos leves SIN abrir "¿"/"¡".
+    - "ciudadana" -> tono natural con 1-3 errores MUY LIGEROS.
+    - "activista" -> 0-2 errores MUY LIGEROS SIN abrir "¿"/"¡".
     - "politica" / vacio / desconocido -> texto intacto (ortografia cuidada).
     """
     try:
@@ -3995,12 +3967,15 @@ def _prompt_lote_mantenimiento(
         "- Un texto por PERFIL, en el MISMO ORDEN en que aparecen.\n"
         "- Cada texto debe respetar el TEMA, la PERSONALIDAD, el REGISTRO y el "
         "FORMATO OBLIGATORIO POR PERFIL de su cuenta.\n"
-        "- Con REGISTRO CIUDADANO: cada texto con 4-7 errores ortograficos "
-        "legibles (hay/ay, haber/a ver->aver, haya->haiga, b/v, s/c/z, h muda, "
-        "g/j, y/ll, abreviaturas q/pa/xq/tons/k), MALOS SIGNOS (casi sin comas "
-        "ni puntos, nunca '¿' ni '¡') y variacion total entre textos.\n"
-        "- Con REGISTRO ACTIVISTA: 2-3 errores ortograficos leves por texto, "
-        "PROHIBIDO abrir '¿' y '¡' (los cierres '?' y '!' se usan normales).\n"
+        "- Con REGISTRO CIUDADANO: cada texto con 1-3 errores MUY LIGEROS como "
+        "maximo (una tilde omitida, hay/ay, vez/ves o una 'q' por 'que'), "
+        "puntuacion natural y legible (nunca '¿' ni '¡') y variacion entre "
+        "textos. PROHIBIDO 'haiga', 'aver', 'k', 'tons', 'xq', 'tmb', "
+        "'grasias', 'jente' o deformar varias palabras seguidas.\n"
+        "- Con REGISTRO ACTIVISTA: COMO MAXIMO 1-2 errores MUY LIGEROS "
+        "opcionales; si el texto sale limpio, esta bien. PROHIBIDO abrir '¿' y "
+        "'¡' (los cierres '?' y '!' se usan normales) y prohibido 'haiga', "
+        "'aser', 'grasias', 'jente' o encadenar abreviaturas.\n"
         "- Con REGISTRO POLITICO: ortografia cuidada; se permite COMO MÁXIMO UN "
         "error leve opcional (p. ej. una tilde omitida) y ninguna abreviatura.\n"
         "- Los textos de COMENTARIO/RESPUESTA deben ser breves y conversacionales "
@@ -4023,8 +3998,8 @@ def _fallback_estructura_mantenimiento(
     cuenta, palabras clave sin repetir dentro de la MISMA cuenta y unicidad
     global dentro de la llamada. Los POSTS llevan hashtag en medio y <=100
     caracteres; los COMENTARIOS salen spam-safe (sin hashtags, links ni
-    @menciones). Aplica el estilo local de cada registro (ciudadana: malos
-    signos + 4-7 errores; activista: 2-3 errores sin abrir "¿"/"¡"; politica
+    @menciones). Aplica el estilo local de cada registro (ciudadana: 1-3
+    errores MUY LIGEROS; activista: 0-2 errores sin abrir "¿"/"¡"; politica
     intacta). NUNCA lee la narrativa (garantia anti-fuga).
     """
     try:
@@ -5041,30 +5016,30 @@ _PLANTILLAS_HASHTAGS = {
     "activista": {
         "formal": (
             "Apunte ciudadano\n\n"
-            "Hablando de {contexto}, hay q reconocer el valor q tiene pa la "
-            "comunidad; {tag} lo resume bien.\n\n"
+            "Hablando de {contexto}, vale la pena reconocer el valor que tiene "
+            "para la comunidad; {tag} lo resume bien.\n\n"
             "Mantengamos el ojo en lo importante.",
             "Una reflexión breve\n\n"
-            "Con esto de {contexto} queda claro q hay cosas q se defienden "
+            "Con esto de {contexto} queda claro que hay cosas que se defienden "
             "desde el barrio; {tag} acompaña ese ánimo.\n\n"
             "Sigamos informados.",
             "Contrapunto\n\n"
-            "El debate sobre {contexto} merece seriedad y pa no perder el rumbo "
-            "hay q escuchar a la gente; {tag} apunta a esa conversación.\n\n"
+            "El debate sobre {contexto} merece seriedad y escuchar a la gente; "
+            "{tag} apunta a esa conversación.\n\n"
             "No nos distraigamos.",
         ),
         "ciudadano": (
-            "Con esto de {contexto}, la verdad es q hay cosas q vale la pena "
+            "Con esto de {contexto}, la verdad hay cosas que vale la pena "
             "defender; {tag} me parece un buen recordatorio.",
-            "Tons con {contexto} queda claro q no todo está perdido; {tag} lo "
-            "dice bien clarito.",
-            "Hablando de {contexto}, xq hay motivos pa estar orgullosos; {tag} "
+            "Con {contexto} queda claro que no todo está perdido; {tag} lo dice "
+            "bien clarito.",
+            "Hablando de {contexto}, hay motivos para estar orgullosos; {tag} "
             "resume bien el sentimiento.",
         ),
         "popular": (
-            "tons {tag} y {contexto}, todo cuenta pa sentirse bien",
-            "q chido es {contexto}, pa eso esta {tag} y las ganas de compartir",
-            "con {contexto} y {tag} queda claro q lo nuestro vale",
+            "Con {contexto}, todo cuenta para sentirse bien; {tag} lo dice todo",
+            "Qué bueno hablar de {contexto}; {tag} y las ganas de compartir",
+            "Con {contexto} y {tag} queda claro que lo nuestro vale",
         ),
     },
     "ciudadana": {
@@ -5074,8 +5049,8 @@ _PLANTILLAS_HASHTAGS = {
             "de mi tierra.\n\n"
             "Hay que querer lo que tenemos.",
             "Orgullo de barrio\n\n"
-            "Hablando de {contexto}, la neta hay mucho que agradecer; {tag} lo "
-            "dice mejor que yo.\n\n"
+            "Hablando de {contexto}, hay mucho que agradecer; {tag} lo dice "
+            "mejor que yo.\n\n"
             "Ojalá todos lo valoren.",
             "Así se siente\n\n"
             "Cuando se trata de {contexto}, {tag} me recuerda que lo bueno sí "
@@ -5083,16 +5058,16 @@ _PLANTILLAS_HASHTAGS = {
             "Y no hay que olvidarlo.",
         ),
         "ciudadano": (
-            "Con esto de {contexto}, la neta me dan ganas de compartir; {tag} "
-            "lo resume bien.",
+            "Con esto de {contexto}, me dan ganas de compartir; {tag} lo "
+            "resume bien.",
             "Hablando de {contexto}, la verdad {tag} dice lo que muchos "
             "pensamos.",
-            "A mí me gusta {contexto} y {tag} lo deja bien claro, no manches.",
+            "A mí me gusta {contexto} y {tag} lo deja bien claro.",
         ),
         "popular": (
-            "tons {tag} y {contexto}, puro amor",
-            "la neta {contexto} esta bien chido, {tag} y ya",
-            "k chido es {contexto}, con {tag} todo se dice mejor",
+            "Con {tag} y {contexto}, puro amor",
+            "La neta {contexto} está bien chido; {tag} y ya",
+            "Qué chido es {contexto}; con {tag} todo se dice mejor",
         ),
     },
     "generico": {

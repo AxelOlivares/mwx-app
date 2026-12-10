@@ -3960,6 +3960,145 @@ class TwitterBot:
             time.sleep(0.5)
         return None
 
+    # ------------------------------------------------------------------
+    # Cuenta restringida/read-only: X carga el tweet (article con texto)
+    # pero NO pinta la barra de acciones (0 botones de retweet/unretweet/
+    # like/reply). En ese estado esperar 12s + refresh (20s por accion)
+    # nunca cambia el resultado: se detecta con una gracia corta y se
+    # corta de inmediato. Si la pagina esta en blanco/cargando NO aplica
+    # (se conserva el flujo normal de espera/refresh).
+    # ------------------------------------------------------------------
+    _SELECTOR_BOTONES_INTERACCION = (
+        "[data-testid='retweet'], [data-testid='repost'], "
+        "[data-testid='unretweet'], [data-testid='like'], "
+        "[data-testid='unlike'], [data-testid='reply']"
+    )
+    _XPATH_BOTONES_INTERACCION = (
+        "//*[@role='button']["
+        "contains(translate(@aria-label,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
+        "'abcdefghijklmnopqrstuvwxyz'),'reply') or "
+        "contains(translate(@aria-label,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
+        "'abcdefghijklmnopqrstuvwxyz'),'responder') or "
+        "contains(translate(@aria-label,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
+        "'abcdefghijklmnopqrstuvwxyz'),'repost') or "
+        "contains(translate(@aria-label,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
+        "'abcdefghijklmnopqrstuvwxyz'),'retweet') or "
+        "contains(translate(@aria-label,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
+        "'abcdefghijklmnopqrstuvwxyz'),'like') or "
+        "contains(translate(@aria-label,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
+        "'abcdefghijklmnopqrstuvwxyz'),'me gusta')"
+        "]"
+    )
+
+    def _estado_botones_interaccion(self) -> str:
+        """Estado de la barra de acciones: "si" / "no" / "error".
+
+        "si" = hay al menos un boton visible; "no" = las consultas
+        respondieron y no hay ninguno; "error" = alguna consulta fallo (p. ej.
+        timeout transitorio del renderer) y NO se puede concluir nada. En el
+        caso "error" el llamador debe abstenerse (conservador): un fallo de
+        consulta no es prueba de cuenta restringida. No hace clic.
+        """
+        driver = getattr(self, "driver", None)
+        if driver is None:
+            return "error"
+        for by, selector in (
+            (By.CSS_SELECTOR, self._SELECTOR_BOTONES_INTERACCION),
+            (By.XPATH, self._XPATH_BOTONES_INTERACCION),
+        ):
+            try:
+                elementos = driver.find_elements(by, selector)
+            except Exception:
+                return "error"
+            for btn in elementos:
+                try:
+                    if btn.is_displayed():
+                        return "si"
+                except Exception:
+                    # Elemento stale a mitad de la consulta: no concluye nada.
+                    return "error"
+        return "no"
+
+    def _hay_botones_interaccion(self) -> bool:
+        """True si la pagina actual tiene ALGUN boton de accion visible.
+
+        Busca la barra de acciones del tweet por `data-testid` (retweet,
+        repost, unretweet, like, unlike, reply) y, como red de seguridad,
+        por `aria-label` equivalente en es/en. No hace clic. Nunca lanza.
+        """
+        return self._estado_botones_interaccion() == "si"
+
+    def _primer_article_con_texto(self):
+        """Primer `article` VISIBLE con texto (None si aun no hay contenido).
+
+        Es la senal de "el tweet ya cargo de verdad": mientras la SPA esta en
+        blanco/cargando no hay article con texto y este helper se abstiene.
+        Nunca lanza.
+        """
+        driver = getattr(self, "driver", None)
+        if driver is None:
+            return None
+        try:
+            articulos = driver.find_elements(By.CSS_SELECTOR, "article")
+        except Exception:
+            return None
+        for articulo in articulos or []:
+            try:
+                if not articulo.is_displayed():
+                    continue
+                etiqueta = (
+                    getattr(articulo, "tag_name", None)
+                    or getattr(articulo, "tag", None)
+                    or ""
+                )
+                if etiqueta and str(etiqueta).lower() != "article":
+                    continue
+                if (articulo.text or "").strip():
+                    return articulo
+            except Exception:
+                continue
+        return None
+
+    def _detectar_cuenta_sin_botones_interaccion(self, gracia: float = 5.5) -> bool:
+        """True si el tweet YA cargo pero no hay NINGUN boton de interaccion.
+
+        Caso real: X deja la cuenta `_Campos_7` en modo restringido/read-only;
+        la pagina del tweet carga (article con texto) pero no existe la barra
+        de acciones (`retweet`/`unretweet`/`like`/`reply` = 0). Esperar 12s +
+        refresh (20s) por accion no cambiaba nada.
+
+        Criterio CONSERVADOR:
+          - sin `article` visible con texto (pagina en blanco/cargando) => False
+            (se conserva el flujo normal de espera/refresh);
+          - apenas hay un boton de accion => False (pagina normal);
+          - si el article ya cargo y no hay barra, espera una gracia corta
+            (`gracia`, 5-6s) por si la SPA la monta tarde; si sigue vacia => True.
+
+        No hace clic en nada. Nunca lanza (ante error devuelve False y el
+        llamador sigue con su flujo historico).
+        """
+        try:
+            articulo = self._primer_article_con_texto()
+        except Exception:
+            return False
+        if articulo is None:
+            return False
+        estado = self._estado_botones_interaccion()
+        if estado != "no":
+            return False
+        try:
+            fin = self._ahora() + max(0.0, float(gracia))
+            while self._ahora() < fin:
+                time.sleep(0.3)
+                estado = self._estado_botones_interaccion()
+                if estado == "si":
+                    return False
+                if estado == "error":
+                    return False
+        except Exception:
+            return False
+        return self._estado_botones_interaccion() == "no"
+
     # Frases visibles de X cuando la pagina esta rota/limitada (no un simple
     # retraso de la SPA): permiten cortar rapido en vez de agotar el timeout
     # completo del compositor.
@@ -5349,6 +5488,21 @@ try {
             # exista el articulo (si no aparece, se sigue con el flujo actual).
             self._esperar_article_tweet(timeout=10)
 
+            # Cuenta restringida/read-only: el tweet YA cargo pero no hay
+            # NINGUN boton de accion. Esperar 12s + refresh (20s) por
+            # comentario no cambia nada: fail-fast. Las "respuestas limitadas"
+            # conservan su motivo exacto (se revisa ANTES de declarar la
+            # restriccion por si X no pinto ningun boton, caso raro).
+            if self._detectar_cuenta_sin_botones_interaccion():
+                motivo = self._motivo_no_respondible()
+                self.ultimo_error = (
+                    motivo
+                    or "cuenta sin botones de interaccion "
+                    "(posible limitacion/restriccion de X)"
+                )
+                logger.warning(self.ultimo_error)
+                return None
+
             reply_btn = self._buscar_boton_responder(timeout=12)
             if reply_btn is None:
                 # Distinguir un tweet NO respondible (respuestas limitadas,
@@ -6630,6 +6784,16 @@ try {
                     self.ultima_url_publicada = ""
                     time.sleep(random.uniform(0.2, 0.5))
                     continue
+
+                # Cuenta restringida/read-only: el tweet YA cargo (article con
+                # texto) pero X no pinta NINGUN boton de accion. Esperar 12s +
+                # refresh (20s) por accion no cambia nada: fail-fast con un
+                # mensaje exacto que el motor/runner usa como senal de bloqueo.
+                if self._detectar_cuenta_sin_botones_interaccion():
+                    raise Exception(
+                        "cuenta sin botones de interaccion "
+                        "(posible limitacion/restriccion de X)"
+                    )
 
                 # X A/B: variantes del boton (testid/aria-label/texto) que no
                 # requieren esperar; si no esta, se usa la espera explicita.
@@ -8371,7 +8535,7 @@ try {
     # Perfil: cambio de nombre visible y de @handle (Selenium)
     # ------------------------------------------------------------------
     # NOTA: la UI de configuracion de X (/settings/profile y
-    # /settings/username) cambia con frecuencia. Estos metodos usan varios
+    # /settings/screen_name) cambia con frecuencia. Estos metodos usan varios
     # selectores de respaldo (data-testid / name / texto visible) y verifican
     # el resultado recargando la pagina, pero pueden requerir ajustar los
     # selectores si X rediseña esas pantallas.
@@ -8431,6 +8595,21 @@ try {
                         return True
                 except Exception:
                     continue
+
+        # UI actual de /settings/screen_name: el boton real es
+        # `settingsDetailSave` (solo se usa si esta visible y habilitado; en
+        # otras pantallas no existe y no cambia nada).
+        for sel in (
+            "button[data-testid='settingsDetailSave']",
+            "[data-testid='settingsDetailSave']",
+        ):
+            try:
+                for btn in self.driver.find_elements(By.CSS_SELECTOR, sel):
+                    if btn.is_displayed() and btn.is_enabled():
+                        self.driver.execute_script("arguments[0].click();", btn)
+                        return True
+            except Exception:
+                continue
 
         try:
             for btn in self.driver.find_elements(By.CSS_SELECTOR, "[data-testid$='_Save_Button']"):
@@ -8505,6 +8684,200 @@ try {
         except Exception as e:
             logger.warning(f"No se pudo verificar recargando {url_recarga}: {e}")
         return False
+
+    def _texto_validacion_handle(self, limite: int = 180) -> str:
+        """Texto visible del formulario de @ (explica por que no habilita).
+
+        X muestra "Username is taken"/"not available"/"no está disponible"...
+        junto al campo o bajo el boton. Se devuelve el fragmento mas relevante
+        (<=`limite` chars) o el texto del formulario recortado. Nunca lanza.
+        """
+        visibles = []
+        for sel in ("form", "div[role='dialog']", "main"):
+            try:
+                for elem in self.driver.find_elements(By.CSS_SELECTOR, sel):
+                    try:
+                        if not elem.is_displayed():
+                            continue
+                    except Exception:
+                        continue
+                    texto = (elem.text or "").strip()
+                    if texto:
+                        visibles.append(texto)
+            except Exception:
+                continue
+        if not visibles:
+            return ""
+        texto = re.sub(r"\s+", " ", "\n".join(visibles)).strip()
+        bajo = texto.lower()
+        for clave in (
+            "taken",
+            "not available",
+            "unavailable",
+            "no está disponible",
+            "no esta disponible",
+            "not allowed",
+            "no es válido",
+            "no es valido",
+            "invalid",
+            "already",
+            "choose another",
+            "elige otro",
+            "try another",
+            "intenta otro",
+        ):
+            indice = bajo.find(clave)
+            if indice >= 0:
+                inicio = max(0, indice - 60)
+                return texto[inicio: inicio + limite].strip()
+        return texto[:limite].strip()
+
+    def _esperar_boton_handle_habilitado(self, timeout: float = 10):
+        """Espera el boton Guardar del @ VISIBLE y HABILITADO (o None).
+
+        En /settings/screen_name el boton `settingsDetailSave` nace
+        `disabled=true` y X lo habilita ~1-2s despues de escribir un @ valido
+        y disponible. Se revisa tambien `aria-disabled` (X lo usa en React) y
+        los testids viejos (`UserName_Save_Button`/`Profile_Save_Button`) como
+        respaldo retrocompatible.
+        """
+        fin = time.time() + max(0.1, float(timeout))
+        while time.time() < fin:
+            for sel in self._SEL_HANDLE_SAVE:
+                try:
+                    for btn in self.driver.find_elements(By.CSS_SELECTOR, sel):
+                        try:
+                            if not btn.is_displayed() or not btn.is_enabled():
+                                continue
+                            if (
+                                (btn.get_attribute("aria-disabled") or "")
+                                .strip()
+                                .lower()
+                                == "true"
+                            ):
+                                continue
+                            return btn
+                        except Exception:
+                            continue
+                except Exception:
+                    continue
+            time.sleep(0.5)
+        return None
+
+    def _verificar_handle_guardado(
+        self, handle: str, password: str = "", timeout: float = 15
+    ) -> bool:
+        """Confirma el cambio de @ con sidebar/URL/toast y recarga de control.
+
+        1. Espera <=`timeout`s a que el sidebar
+           (`SideNav_AccountSwitcher_Button`) muestre `@nuevo`, la URL pase a
+           `/settings/account` o aparezca el toast de exito.
+        2. Recarga `/settings/screen_name` (enviando `password` si X pide
+           confirmacion) y compara el `value` del input con el @ nuevo
+           (ignorando el '@' inicial).
+        Devuelve True si CUALQUIER senal confirma el cambio. Nunca lanza.
+        """
+        esperado = (handle or "").strip().lstrip("@").strip().lower()
+        if not esperado:
+            return False
+        senales_toast = (
+            "your username was updated",
+            "username was updated",
+            "se actualizo tu nombre de usuario",
+            "se actualizó tu nombre de usuario",
+            "tu nombre de usuario se actualizo",
+            "guardado",
+            "saved",
+        )
+        confirmado = False
+        fin = time.time() + max(0.1, float(timeout))
+        while time.time() < fin:
+            try:
+                for toast in self.driver.find_elements(
+                    By.CSS_SELECTOR, "[data-testid='toast'], div[role='alert']"
+                ):
+                    if any(s in (toast.text or "").lower() for s in senales_toast):
+                        return True
+            except Exception:
+                pass
+            try:
+                for btn in self.driver.find_elements(
+                    By.CSS_SELECTOR,
+                    "[data-testid='SideNav_AccountSwitcher_Button']",
+                ):
+                    if f"@{esperado}" in (btn.text or "").lower():
+                        confirmado = True
+                        break
+            except Exception:
+                pass
+            if confirmado:
+                break
+            try:
+                ruta = (self.driver.current_url or "").split("?")[0].split("#")[0]
+            except Exception:
+                ruta = ""
+            if ruta.lower().rstrip("/").endswith("/settings/account"):
+                confirmado = True
+                break
+            time.sleep(0.5)
+
+        # Verificacion fuerte: recargar la pantalla real del @ y comparar el
+        # value del input (asi no dependemos solo del sidebar/redirect).
+        try:
+            self.driver.get(f"{self.base_url}/settings/screen_name")
+            campo = None
+            fin = time.time() + 10
+            while time.time() < fin:
+                if self._hay_prompt_password():
+                    if not self._enviar_prompt_password(password):
+                        break
+                    time.sleep(1)
+                    continue
+                campo = self._esperar_input(self._SEL_HANDLE_INPUT, timeout=2)
+                if campo is not None:
+                    break
+                time.sleep(0.3)
+            if campo is not None:
+                actual = (
+                    (campo.get_attribute("value") or "").strip().lstrip("@").lower()
+                )
+                if actual == esperado:
+                    return True
+        except Exception as e:
+            logger.warning(
+                f"No se pudo verificar el @ recargando /settings/screen_name: {e}"
+            )
+        return confirmado
+
+    def _guardar_handle_y_confirmar(self, handle: str, password: str = "") -> bool:
+        """Espera habilitado Guardar del @, clica y verifica el cambio.
+
+        Comun a `cambiar_handle` (URL directa) y a
+        `_cambiar_handle_en_account_info` (ruta de Ajustes). Si el boton sigue
+        deshabilitado, `ultimo_error` incluye el texto de validacion visible de
+        X ("Username is taken", "not available", ...).
+        """
+        boton = self._esperar_boton_handle_habilitado(timeout=10)
+        if boton is None:
+            detalle = self._texto_validacion_handle()
+            motivo = detalle or "sigue deshabilitado"
+            self.ultimo_error = f"X no habilito Guardar del @ ({motivo})"
+            logger.warning(self.ultimo_error)
+            return False
+        if not self._clic_elemento(boton):
+            self.ultimo_error = "no se pudo clicar el boton Guardar del @"
+            logger.warning(self.ultimo_error)
+            return False
+        # Defensivo: algunas sesiones piden contrasena justo al guardar.
+        time.sleep(0.5)
+        if self._hay_prompt_password():
+            if not self._enviar_prompt_password(password):
+                return False
+        ok = self._verificar_handle_guardado(handle, password=password)
+        if not ok:
+            self.ultimo_error = self.ultimo_error or "X no confirmo el cambio de @"
+            logger.warning(self.ultimo_error)
+        return ok
 
     def cambiar_nombre(self, nuevo_nombre: str) -> bool:
         """Cambia el nombre visible (display name) de la cuenta.
@@ -8595,17 +8968,17 @@ try {
         X exige confirmar la contrasena: si `password` esta vacia devuelve
         False con `self.ultimo_error`.
 
-        Selectores: `input[name='username']`,
-        `input[autocomplete='username']`, `input[type='text']`. Guardar:
-        `[data-testid='Profile_Save_Button']`,
-        `[data-testid='UserName_Save_Button']`,
-        `[data-testid$='_Save_Button']`, textos "Guardar"/"Save". Modal de
-        contrasena: `input[type='password']`/`input[name='password']` y
-        "Confirmar"/"Confirm"/"Next" (se prueba Enter tambien).
+        Pantalla real (X 2026): `/settings/screen_name` ("Change username").
+        Input: `input[name='typedScreenName']` (los viejos
+        `input[name='username']` y `input[autocomplete='username']` quedan de
+        respaldo; NO se usa `input[type='text']` porque en esta pagina hay un
+        buscador global). Guardar: `[data-testid='settingsDetailSave']`, que
+        nace `disabled=true` y X habilita al validar el @. Modal de
+        contrasena (si aparece): `input[type='password']`/`input[name='password']`.
 
-        Verifica recargando /settings/username (input value == nuevo_handle)
-        o por toast. Deja 3s visible. Devuelve bool y rellena
-        `self.ultimo_error` con el error real.
+        Verifica por sidebar (`@nuevo`), URL `/settings/account`, toast o
+        recargando /settings/screen_name y comparando el value. Deja 3s
+        visible. Devuelve bool y rellena `self.ultimo_error` con el error real.
 
         La UI de X cambia: si falla, revisar estos selectores con Chrome real.
         """
@@ -8626,18 +8999,29 @@ try {
                     self.ultimo_error = self.ultimo_error or "no se pudo iniciar sesion"
                     return False
 
-            url_usuario = f"{self.base_url}/settings/username"
+            url_usuario = f"{self.base_url}/settings/screen_name"
             self.driver.get(url_usuario)
             time.sleep(3)
 
-            selectores = [
-                "input[name='username']",
-                "input[autocomplete='username']",
-                "input[type='text']",
-            ]
-            campo = self._esperar_input(selectores, timeout=15)
+            # Al entrar directo, X puede pedir la contrasena para abrir la
+            # pantalla (ruta de Ajustes); se envia y se sigue esperando el
+            # input real.
+            campo = None
+            fin = time.time() + 20
+            while time.time() < fin:
+                if self._hay_prompt_password():
+                    if not self._enviar_prompt_password(password):
+                        return False
+                    time.sleep(1)
+                    continue
+                campo = self._esperar_input(self._SEL_HANDLE_INPUT, timeout=2)
+                if campo is not None:
+                    break
+                time.sleep(0.5)
             if campo is None:
-                self.ultimo_error = "no se encontro el campo de @usuario en /settings/username"
+                self.ultimo_error = (
+                    "no se encontro el campo de @usuario en /settings/screen_name"
+                )
                 logger.warning(self.ultimo_error)
                 return False
 
@@ -8646,56 +9030,9 @@ try {
                 return False
             time.sleep(1)
 
-            if not self._clic_guardar(["Profile_Save_Button", "UserName_Save_Button"]):
-                self.ultimo_error = "no se encontro el boton Guardar en /settings/username"
-                logger.warning(self.ultimo_error)
-                return False
-
-            # X suele pedir la contrasena en un modal para confirmar el cambio.
-            time.sleep(1)
-            modal = self._esperar_input(
-                ["input[type='password']", "input[name='password']"], timeout=5
-            )
-            if modal is not None:
-                try:
-                    modal.click()
-                    modal.send_keys(password)
-                    time.sleep(0.5)
-                    try:
-                        modal.send_keys(Keys.ENTER)
-                    except Exception:
-                        pass
-                    time.sleep(1)
-                    if self._esperar_input(
-                        ["input[type='password']", "input[name='password']"], timeout=2
-                    ) is not None:
-                        self._clic_guardar(
-                            ["confirmationSheetConfirm"],
-                            textos=(
-                                "confirmar",
-                                "confirm",
-                                "guardar",
-                                "save",
-                                "next",
-                                "siguiente",
-                            ),
-                        )
-                except Exception as e:
-                    logger.warning(f"No se pudo confirmar la contrasena: {e}")
-
-            senales = [
-                "your username was updated",
-                "username was updated",
-                "se actualizo tu nombre de usuario",
-                "se actualizó tu nombre de usuario",
-                "tu nombre de usuario se actualizo",
-                "guardado",
-                "saved",
-            ]
-            ok = self._confirmar_guardado(senales, url_usuario, selectores, handle)
-            if not ok:
-                self.ultimo_error = "X no confirmo el cambio de @"
-                logger.warning(self.ultimo_error)
+            # Espera a que `settingsDetailSave` se habilite (X valida el @),
+            # clica y confirma por sidebar/URL/toast/recarga.
+            ok = self._guardar_handle_y_confirmar(handle, password)
 
             # 3s de vista a la pantalla para confirmacion visual.
             # En headless (Railway) no hay pantalla que mirar: omitir la espera.
@@ -9454,6 +9791,23 @@ try {
     # algun campo no aparece, cada paso cae a los metodos existentes de
     # /settings/profile (`_cambiar_foto`, `_escribir_bio`,
     # `_escribir_ubicacion`, `cambiar_nombre`, `cambiar_handle`).
+
+    # Pantalla real del @ en X (2026): /settings/screen_name. El input es
+    # `typedScreenName` y el boton `settingsDetailSave` nace deshabilitado
+    # hasta que X valida la disponibilidad. Los selectores viejos quedan como
+    # respaldo retrocompatible (NUNCA `input[type='text']`: en esta pagina hay
+    # un buscador global y se escribiria en el lugar equivocado).
+    _SEL_HANDLE_INPUT = (
+        "input[name='typedScreenName']",
+        "input[name='username']",
+        "input[autocomplete='username']",
+    )
+    _SEL_HANDLE_SAVE = (
+        "button[data-testid='settingsDetailSave']",
+        "[data-testid='settingsDetailSave']",
+        "[data-testid='UserName_Save_Button']",
+        "[data-testid='Profile_Save_Button']",
+    )
 
     _SEL_NOMBRE_PERFIL = (
         "input[name='displayName']",
@@ -10281,8 +10635,12 @@ try {
 
     def _cambiar_handle_en_account_info(self, handle: str, password: str) -> bool:
         """Click en Username, escribe el nuevo @ y guarda (con contrasena si
-        X la pide). Verifica con `_confirmar_guardado` (toast o
-        /settings/username)."""
+        X la pide).
+
+        X navega a `/settings/screen_name` (input `typedScreenName`, boton
+        `settingsDetailSave`); tras guardar se verifica con el sidebar, la URL
+        `/settings/account`, el toast o recargando la pantalla, igual que
+        `cambiar_handle` (helper `_guardar_handle_y_confirmar`)."""
         self.ultimo_error = ""
         try:
             # La ruta pudo haberse detenido en el prompt de contrasena.
@@ -10319,10 +10677,6 @@ try {
             time.sleep(2)
 
             # Esperar el campo del @ (X puede pedir contrasena otra vez).
-            selectores = [
-                "input[name='username']",
-                "input[autocomplete='username']",
-            ]
             campo = None
             fin = time.time() + 20
             while time.time() < fin:
@@ -10331,7 +10685,7 @@ try {
                         return False
                     time.sleep(1)
                     continue
-                campo = self._esperar_input(selectores, timeout=2)
+                campo = self._esperar_input(self._SEL_HANDLE_INPUT, timeout=2)
                 if campo is not None:
                     break
                 time.sleep(0.5)
@@ -10345,35 +10699,10 @@ try {
                 return False
             time.sleep(1)
 
-            if not self._clic_guardar(
-                ["UserName_Save_Button", "Profile_Save_Button"],
-                textos=("guardar", "save"),
-            ):
-                self.ultimo_error = "no se encontro el boton Guardar del @"
-                logger.warning(self.ultimo_error)
-                return False
-
-            # X puede volver a pedir la contrasena al guardar.
-            time.sleep(1)
-            if self._hay_prompt_password():
-                if not self._enviar_prompt_password(password):
-                    return False
-
-            senales = [
-                "your username was updated",
-                "username was updated",
-                "se actualizo tu nombre de usuario",
-                "se actualizó tu nombre de usuario",
-                "tu nombre de usuario se actualizo",
-                "guardado",
-                "saved",
-            ]
-            url_usuario = f"{self.base_url}/settings/username"
-            ok = self._confirmar_guardado(senales, url_usuario, selectores, handle)
-            if not ok:
-                self.ultimo_error = "X no confirmo el cambio de @"
-                logger.warning(self.ultimo_error)
-            return ok
+            # Mismo guardado/verificacion que la URL directa: espera el
+            # `settingsDetailSave` habilitado y confirma con sidebar/URL/
+            # toast/recarga de /settings/screen_name.
+            return self._guardar_handle_y_confirmar(handle, password)
         except Exception as e:
             self.ultimo_error = f"{type(e).__name__}: {e}"
             logger.exception(f"Error cambiando el @ por Account information: {e}")
@@ -10404,10 +10733,12 @@ try {
 
             logger.info(
                 "El cambio de @ por la ruta de Ajustes fallo; probando URL "
-                f"directa /settings/username ({detalle_ruta})"
+                f"directa /settings/screen_name ({detalle_ruta})"
             )
             if self.cambiar_handle(nuevo, password):
-                return True, f"fallback URL directa /settings/username ({detalle_ruta})"
+                return True, (
+                    f"fallback URL directa /settings/screen_name ({detalle_ruta})"
+                )
             return False, self.ultimo_error or detalle_ruta or "no se pudo cambiar el @"
         except Exception as e:
             return False, f"{type(e).__name__}: {e}"

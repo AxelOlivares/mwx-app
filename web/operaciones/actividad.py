@@ -597,7 +597,7 @@ def render(usuario: dict):
     # Masiva: el pop de `actividad_contexto` no puede ocurrir despues).
     _aplicar_limpieza_contexto_pendiente(PREFIX)
     cabecera(
-        "✍️ ACTIVIDAD",
+        "Actividad",
         "Modo leve: 3-4 tweets por cuenta, con TODOS los hashtags",
     )
     st.info(

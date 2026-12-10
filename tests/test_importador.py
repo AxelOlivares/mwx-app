@@ -737,6 +737,52 @@ def test_ordenes_5_y_6_campos(check):
     )
 
 
+def test_formato_ms_artifacts(check):
+    """Formato 8 campos: email + token Microsoft + GUID + auth 40hex + TOTP."""
+    auth = "a" * 40
+    totp = "ABCDEFGHIJKLMNOP"
+    linea = (
+        "usuario_test:Pass123:correo_test@outlook.com:MailPass123:"
+        "M.C501_BAY.0.U.token-microsoft-sintetico-1234567890:"
+        "9e5f94bc-e8a4-4e73-b8be-63364c29d753:"
+        f"{auth}:{totp}"
+    )
+    fields = importador.parsear_linea(linea)
+    check("ms-artifacts: parsea la linea", isinstance(fields, dict), fields)
+    if isinstance(fields, dict):
+        check(
+            "ms-artifacts: usuario/password/email/email_password",
+            fields.get("username") == "usuario_test"
+            and fields.get("password") == "Pass123"
+            and fields.get("email") == "correo_test@outlook.com"
+            and fields.get("email_password") == "MailPass123",
+            fields,
+        )
+        check(
+            "ms-artifacts: auth_token y totp correctos",
+            fields.get("auth_token") == auth
+            and fields.get("totp_secret") == totp,
+            fields,
+        )
+        check(
+            "ms-artifacts: token MS/GUID ignorados y sin cookies",
+            fields.get("cookies") is None and fields.get("user_agent") == "",
+            fields,
+        )
+
+    # Un GUID invalido o un auth que no sea 40hex cae al parser normal (None o
+    # campos reasignados), pero NUNCA lanza.
+    rota = linea.replace(
+        "9e5f94bc-e8a4-4e73-b8be-63364c29d753", "no-es-un-guid"
+    )
+    resultado = importador.parsear_linea(rota)
+    check(
+        "ms-artifacts: GUID invalido no rompe",
+        resultado is None or isinstance(resultado, dict),
+        resultado,
+    )
+
+
 def run(check):
     """Ejecuta los checks con el `check` del runner (o del marco local)."""
     test_clasicos(check)
@@ -748,6 +794,7 @@ def run(check):
     test_invalidas(check)
     test_persistencia(check)
     test_decodificar_cookies(check)
+    test_formato_ms_artifacts(check)
     test_formato_vendedor(check)
     test_vendedor_desambiguacion(check)
     test_vendedor_persistencia(check)

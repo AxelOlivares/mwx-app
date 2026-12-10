@@ -8,6 +8,7 @@ ajustes permitidos y enviar los eventos de inicio/fin.
 """
 from __future__ import annotations
 
+import json
 import os
 import threading
 from pathlib import Path
@@ -220,12 +221,180 @@ def _evento_async(
     hilo.start()
 
 
+def _normalizar_tier_payload(valor: Any) -> str:
+    """Tier normalizado del payload ("tier1"/"tier2"/"tier3"/"")."""
+    try:
+        from core.tiers import normalizar_tier
+
+        return normalizar_tier(valor)
+    except Exception:
+        texto = str(valor or "").strip().lower()
+        for clave in ("tier1", "tier2", "tier3"):
+            if texto == clave or texto.startswith(clave):
+                return clave
+        return ""
+
+
+def _cookies_json_payload_con_contenido(cookies_json: Any) -> bool:
+    """True si `cookies_json` trae contenido (mismo criterio que el motor)."""
+    try:
+        if cookies_json is None:
+            return False
+        if isinstance(cookies_json, str):
+            crudo = cookies_json.strip()
+            if not crudo or crudo.lower() in ("[]", "{}", "null", "none"):
+                return False
+            try:
+                return bool(json.loads(crudo))
+            except (TypeError, ValueError):
+                return True
+        return bool(cookies_json)
+    except Exception:
+        return False
+
+
+def _payload_tiene_sesion(cuenta: dict) -> bool:
+    """Sesion segun el payload: auth_token no vacio o cookies_json con datos."""
+    try:
+        if str(cuenta.get("auth_token") or "").strip():
+            return True
+        return _cookies_json_payload_con_contenido(cuenta.get("cookies_json"))
+    except Exception:
+        return False
+
+
+def diagnostico_cuentas(
+    perfil: dict, permitir_pausadas: bool = False
+) -> dict:
+    """Diagnostico PURO de las cuentas del perfil (sin BD ni red).
+
+    A partir de ``perfil["cuentas"]`` y ``perfil["campana"]`` calcula cuantas
+    cuentas puede usar el modo local y por que se omite el resto:
+
+    * ``usadas``: activas, con sesion, no pausadas (salvo
+      ``permitir_pausadas``), sin verificacion pendiente y con al menos un rol
+      local posible (Tier 1/sin tier con material o URLs; Tier 2 y Tier 3 solo
+      si hay URLs para citas/RT).
+    * listas de usuarios omitidos: ``sin_sesion``, ``pausadas``,
+      ``verificacion``, ``inactivas`` y ``tier`` (sin rol por tier/material).
+    * ``por_tier``: conteo de TODAS las cuentas del payload por tier
+      (``t1``/``t2``/``t3``/``sin``).
+
+    Nunca lanza: ante un payload raro devuelve el diagnostico en ceros."""
+    salida: dict = {
+        "ok": True,
+        "total": 0,
+        "usadas": 0,
+        "sin_sesion": [],
+        "pausadas": [],
+        "verificacion": [],
+        "inactivas": [],
+        "tier": [],
+        "por_tier": {"t1": 0, "t2": 0, "t3": 0, "sin": 0},
+        "roles": [],
+    }
+    try:
+        datos = perfil if isinstance(perfil, dict) else {}
+        cuentas = datos.get("cuentas") or []
+        if not isinstance(cuentas, (list, tuple)):
+            cuentas = []
+        campana = datos.get("campana") or {}
+        if not isinstance(campana, dict):
+            campana = {}
+
+        urls = campana.get("urls") or []
+        if isinstance(urls, str):
+            urls = [urls]
+        try:
+            tiene_urls = any(
+                str(url or "").strip() for url in list(urls)
+            )
+        except TypeError:
+            tiene_urls = False
+
+        hashtags = campana.get("hashtags") or []
+        if isinstance(hashtags, str):
+            tiene_hashtags = bool(hashtags.strip())
+        else:
+            try:
+                tiene_hashtags = any(
+                    str(tag or "").strip() for tag in list(hashtags)
+                )
+            except TypeError:
+                tiene_hashtags = bool(hashtags)
+        tiene_material = bool(
+            tiene_hashtags
+            or str(campana.get("contexto") or "").strip()
+            or str(campana.get("narrativa") or "").strip()
+        )
+        if tiene_urls and tiene_material:
+            roles = ["hashtags", "cita"]
+        elif tiene_urls:
+            roles = ["cita"]
+        elif tiene_material:
+            roles = ["hashtags"]
+        else:
+            roles = []
+        salida["roles"] = list(roles)
+
+        por_tier = {"t1": 0, "t2": 0, "t3": 0, "sin": 0}
+        for cuenta in cuentas:
+            if not isinstance(cuenta, dict):
+                continue
+            usuario = str(cuenta.get("usuario") or "").strip()
+            if not usuario:
+                continue
+            salida["total"] += 1
+            tier = _normalizar_tier_payload(cuenta.get("tier_calidad"))
+            por_tier[
+                {"tier1": "t1", "tier2": "t2", "tier3": "t3"}.get(tier, "sin")
+            ] += 1
+
+            if not _booleano(cuenta.get("activa"), True):
+                salida["inactivas"].append(usuario)
+                continue
+            if not _payload_tiene_sesion(cuenta):
+                salida["sin_sesion"].append(usuario)
+                continue
+            if _booleano(cuenta.get("verificacion_pendiente"), False):
+                salida["verificacion"].append(usuario)
+                continue
+            if not permitir_pausadas and _booleano(
+                cuenta.get("pausada_activacion"), False
+            ):
+                salida["pausadas"].append(usuario)
+                continue
+
+            if tier == "tier3":
+                permitidos = ["rt"] if "cita" in roles else []
+            elif tier == "tier2":
+                permitidos = ["cita"] if "cita" in roles else []
+            else:
+                permitidos = list(roles)
+            if not permitidos:
+                salida["tier"].append(usuario)
+                continue
+            salida["usadas"] += 1
+
+        salida["por_tier"] = por_tier
+    except Exception:
+        return salida
+    return salida
+
+
 def _diagnostico_navegadores(config: dict, resumen: dict, usuarios: list) -> dict:
     """Explica por que se usaron menos navegadores que los solicitados."""
     solicitados = int(config.get("navegadores") or 1)
     panel = int(config.get("navegadores_panel") or solicitados)
     origen = str(config.get("navegadores_origen") or "panel")
     usados = _entero_resumen(resumen, "navegadores_usados")
+    # Cuentas que el motor REALMENTE selecciono (el payload puede traer mas).
+    seleccionadas = _entero_resumen(resumen, "cuentas_seleccionadas")
+    if seleccionadas is None:
+        try:
+            seleccionadas = len(list(usuarios or []))
+        except TypeError:
+            seleccionadas = 0
     salida: dict = {
         "navegadores_solicitados": solicitados,
         "navegadores_aviso": "",
@@ -253,9 +422,9 @@ def _diagnostico_navegadores(config: dict, resumen: dict, usuarios: list) -> dic
                 "La versión del motor no reporta navegadores; actualiza el "
                 "ejecutable."
             )
-    elif usados < solicitados and len(usuarios) < solicitados:
+    elif usados < solicitados and seleccionadas < solicitados:
         aviso = (
-            f"Solo hay {len(usuarios)} cuenta(s) activa(s) asignada(s); se "
+            f"Solo hay {seleccionadas} cuenta(s) activa(s) asignada(s); se "
             "abrirá 1 Chrome por cuenta disponible. Asigna más cuentas al "
             "usuario."
         )

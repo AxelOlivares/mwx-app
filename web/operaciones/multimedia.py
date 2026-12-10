@@ -4,7 +4,7 @@ from web.ui import cabecera
 
 
 def render(usuario: dict):
-    cabecera("🖼️ MULTIMEDIA", "Generación de imágenes y edición")
+    cabecera("Multimedia", "Generación de imágenes y edición")
     
     tabs = st.tabs([
         "🎨 Generar Imagen con IA",

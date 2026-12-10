@@ -1147,10 +1147,122 @@ def _test_runner(check, tmp: Path) -> None:
             not resumen_error.get("navegadores_aviso"),
             str(resumen_error.get("navegadores_aviso")),
         )
+
+        resumen_sel = _correr_diagnostico(
+            {"campana": {"navegadores": 3}, "cuentas": []},
+            None,
+            ["uno", "dos", "tres"],
+            dict(
+                base,
+                navegadores=3,
+                navegadores_usados=2,
+                cuentas_seleccionadas=2,
+            ),
+        )
+        check(
+            "runner: el aviso de navegadores usa cuentas_seleccionadas",
+            "Solo hay 2 cuenta" in str(
+                resumen_sel.get("navegadores_aviso")
+            ),
+            str(resumen_sel.get("navegadores_aviso")),
+        )
     finally:
         runner.ejecutar_campana_local = ejecutor_diag_previo
         runner._carpeta_imagenes = carpeta_diag_previo
         runner._evento_async = evento_diag_previo
+
+    # ---- Diagnostico de cuentas (payload puro, sin BD/red) ----
+    perfil_diag = {
+        "campana": {
+            "urls": ["https://x.com/ancla/status/1"],
+            "hashtags": ["#mexico"],
+            "contexto": "tema",
+            "narrativa": "",
+        },
+        "cuentas": [
+            {"usuario": "d_t1", "auth_token": "tok", "tier_calidad": "tier1"},
+            {
+                "usuario": "d_t2",
+                "cookies_json": [{"name": "auth_token"}],
+                "tier_calidad": "tier2",
+            },
+            {"usuario": "d_t3", "auth_token": "tok", "tier_calidad": "tier3"},
+            {"usuario": "d_sin", "auth_token": "tok", "tier_calidad": ""},
+            {
+                "usuario": "d_no_sesion",
+                "auth_token": "",
+                "cookies_json": [],
+                "tier_calidad": "tier1",
+            },
+            {
+                "usuario": "d_pausada",
+                "auth_token": "tok",
+                "tier_calidad": "tier1",
+                "pausada_activacion": True,
+            },
+            {
+                "usuario": "d_verif",
+                "auth_token": "tok",
+                "tier_calidad": "tier1",
+                "verificacion_pendiente": True,
+            },
+            {
+                "usuario": "d_inactiva",
+                "auth_token": "tok",
+                "tier_calidad": "tier1",
+                "activa": False,
+            },
+        ],
+    }
+    diag = runner.diagnostico_cuentas(perfil_diag)
+    check(
+        "runner diagnostico: usadas y omitidas por sesion/pausa/verificacion/"
+        "inactiva",
+        diag["total"] == 8
+        and diag["usadas"] == 4
+        and diag["sin_sesion"] == ["d_no_sesion"]
+        and diag["pausadas"] == ["d_pausada"]
+        and diag["verificacion"] == ["d_verif"]
+        and diag["inactivas"] == ["d_inactiva"]
+        and diag["tier"] == [],
+        ascii(diag)[:260],
+    )
+    check(
+        "runner diagnostico: T1/T2/T3/sin tier usables con URLs",
+        diag["por_tier"] == {"t1": 5, "t2": 1, "t3": 1, "sin": 1}
+        and diag["roles"] == ["hashtags", "cita"],
+        ascii(diag.get("por_tier"))[:220],
+    )
+    diag_pausadas = runner.diagnostico_cuentas(
+        perfil_diag, permitir_pausadas=True
+    )
+    check(
+        "runner diagnostico: permitir_pausadas suma la cuenta pausada",
+        diag_pausadas["usadas"] == 5
+        and diag_pausadas["pausadas"] == [],
+        ascii(diag_pausadas)[:220],
+    )
+    diag_sin_urls = runner.diagnostico_cuentas(
+        {
+            "campana": {"hashtags": ["#mexico"]},
+            "cuentas": perfil_diag["cuentas"],
+        }
+    )
+    check(
+        "runner diagnostico: sin URLs Tier 2/Tier 3 no tienen rol",
+        diag_sin_urls["usadas"] == 2
+        and diag_sin_urls["tier"] == ["d_t2", "d_t3"]
+        and diag_sin_urls["roles"] == ["hashtags"],
+        ascii(diag_sin_urls)[:220],
+    )
+    diag_vacio = runner.diagnostico_cuentas(None)
+    check(
+        "runner diagnostico: payload vacio/None no lanza y devuelve ceros",
+        diag_vacio["total"] == 0
+        and diag_vacio["usadas"] == 0
+        and diag_vacio["por_tier"] == {"t1": 0, "t2": 0, "t3": 0, "sin": 0},
+        ascii(diag_vacio)[:220],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1254,6 +1366,17 @@ def _test_ui(check) -> None:
                 check(
                     "ui: programa el refresco automatico de la campana",
                     app._after_sync is not None,
+                )
+                check(
+                    "ui: diagnostico de cuentas y boton deshabilitado sin "
+                    "sesion",
+                    app._diag_cuentas.get("total") == 1
+                    and app._diag_cuentas.get("usadas") == 0
+                    and "no están listas"
+                    in app._lbl_estado.cget("text").lower()
+                    and str(app._boton_iniciar.cget("state")) == "disabled",
+                    f"diag={ascii(app._diag_cuentas)[:160]} "
+                    f"estado={app._lbl_estado.cget('text')!r}",
                 )
                 check(
                     "ui: el resumen muestra los navegadores del perfil",
@@ -1396,6 +1519,10 @@ def _test_ui(check) -> None:
                             "El equipo tiene ajustes locales guardados (1 "
                             "navegador); el panel dice 2."
                         ),
+                        "omitidas_sin_sesion": 2,
+                        "omitidas_pausadas": 1,
+                        "omitidas_verificacion": 0,
+                        "omitidas_tier": 3,
                         "eventos": [],
                     }
                 )
@@ -1437,6 +1564,22 @@ def _test_ui(check) -> None:
                     "ui: el fin muestra el aviso de navegadores",
                     bool(texto_aviso_fin),
                     "aviso mostrado" if texto_aviso_fin else "",
+                )
+                texto_omitidas = next(
+                    (
+                        texto
+                        for texto in textos
+                        if "Omitidas:" in texto
+                        and "2 sin sesión" in texto
+                        and "1 pausadas" in texto
+                        and "3 por tier/material" in texto
+                    ),
+                    "",
+                )
+                check(
+                    "ui: el fin muestra las omisiones por sesión/pausa/tier",
+                    bool(texto_omitidas),
+                    texto_omitidas,
                 )
             finally:
                 if app is not None:

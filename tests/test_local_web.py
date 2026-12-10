@@ -44,7 +44,7 @@ _CIERRES: list = []
 
 
 def _cuentas_fake() -> list:
-    """7 cuentas Tier 1: 5 con sesión, 1 pausada con sesión y 1 sin sesión."""
+    """7 cuentas: 5 Tier 1 con sesión, 1 Tier 1 pausada y 1 Tier 2 sin sesión."""
     filas = []
     for indice in range(5):
         usuario = f"lider_{indice:02d}"
@@ -55,6 +55,10 @@ def _cuentas_fake() -> list:
                 "etiqueta": f"@{usuario} — Lider {indice}",
                 "tiene_sesion": True,
                 "pausada": False,
+                "verificacion": False,
+                "tier": "tier1",
+                "roles": ["hashtags", "cita"],
+                "apta": True,
             }
         )
     filas.append(
@@ -64,6 +68,10 @@ def _cuentas_fake() -> list:
             "etiqueta": "@pausada_00 — Pausada Cero",
             "tiene_sesion": True,
             "pausada": True,
+            "verificacion": False,
+            "tier": "tier1",
+            "roles": ["hashtags", "cita"],
+            "apta": False,
         }
     )
     filas.append(
@@ -73,6 +81,10 @@ def _cuentas_fake() -> list:
             "etiqueta": "@sin_sesion_00",
             "tiene_sesion": False,
             "pausada": False,
+            "verificacion": False,
+            "tier": "tier2",
+            "roles": ["cita"],
+            "apta": False,
         }
     )
     return filas
@@ -727,6 +739,95 @@ def run(check):
         ascii(filas)[:220],
     )
 
+    # ---------------- 4a) _cargar_cuentas_tier1 (todas, no solo T1) ----------------
+    from core import database as database_mod
+
+    class _QueryFake:
+        def __init__(self, filas_db):
+            self._filas = filas_db
+
+        def filter(self, *args, **kwargs):
+            return self
+
+        def order_by(self, *args, **kwargs):
+            return self
+
+        def all(self):
+            return list(self._filas)
+
+    class _DBSesionFake:
+        def __init__(self, filas_db):
+            self._filas = filas_db
+
+        def query(self, modelo):
+            return _QueryFake(self._filas)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _cuenta_db(
+        usuario, tier="tier1", session=True, pausada=False, pendiente=False
+    ):
+        return types.SimpleNamespace(
+            usuario=usuario,
+            tier_calidad=tier,
+            nombre_mostrado=f"Nombre {usuario}",
+            handle_actual="",
+            auth_token="token" if session else "",
+            cookies_json=None,
+            cookies_path="",
+            pausada_activacion=pausada,
+            verificacion_pendiente=pendiente,
+        )
+
+    filas_db = [
+        _cuenta_db("db_t1", "tier1"),
+        _cuenta_db("db_t2", "tier2"),
+        _cuenta_db("db_t3", "tier3"),
+        _cuenta_db("db_sin", ""),
+        _cuenta_db("db_sin_sesion", "tier1", session=False),
+        _cuenta_db("db_pausada", "tier1", pausada=True),
+        _cuenta_db("db_pendiente", "tier1", pendiente=True),
+    ]
+    anterior_get_db = database_mod.get_db_session
+    database_mod.get_db_session = lambda: _DBSesionFake(filas_db)
+    try:
+        cargadas = local._cargar_cuentas_tier1()
+    finally:
+        database_mod.get_db_session = anterior_get_db
+    por_usuario = {fila["usuario"]: fila for fila in cargadas}
+    check(
+        "local cuentas: _cargar_cuentas_tier1 devuelve T2/T3/sin tier "
+        "(ya no solo Tier 1)",
+        set(por_usuario)
+        == {
+            "db_t1",
+            "db_t2",
+            "db_t3",
+            "db_sin",
+            "db_sin_sesion",
+            "db_pausada",
+            "db_pendiente",
+        },
+        ascii(sorted(por_usuario))[:220],
+    )
+    check(
+        "local cuentas: tier/roles/apta por cuenta",
+        por_usuario["db_t1"]["tier"] == "tier1"
+        and por_usuario["db_t1"]["roles"] == ["hashtags", "cita"]
+        and por_usuario["db_t2"]["roles"] == ["cita"]
+        and por_usuario["db_t3"]["roles"] == ["rt"]
+        and por_usuario["db_sin"]["roles"] == ["hashtags", "cita"]
+        and por_usuario["db_t1"]["apta"] is True
+        and por_usuario["db_sin_sesion"]["apta"] is False
+        and por_usuario["db_pausada"]["apta"] is False
+        and por_usuario["db_pendiente"]["apta"] is False,
+        ascii(por_usuario.get("db_t1"))[:220],
+    )
+
     # ---------------- 4b) Ritmo, captura de enlaces y backend viejo ----------------
     check(
         "local _soporta_kwarg: detecta kwargs nuevos, **kwargs y backend viejo",
@@ -990,10 +1091,17 @@ def run(check):
     )
     check(
         "local fuente: selector sin límite, caption sin '/5' y encabezado FLOTA",
-        '"Cuentas Tier 1 (sin límite)"' in fuente_local
+        '"Cuentas elegibles (sin límite)"' in fuente_local
         and "Seleccionadas: **{len(usuarios_sel)}**" in fuente_local
         and "🖥️ LOCAL (FLOTA)" in fuente_local
         and "/{MAX_CUENTAS}" not in fuente_local,
+    )
+    check(
+        "local fuente: ya no dice 'solo Tier 1' en textos/ayudas",
+        '"Cuentas Tier 1' not in fuente_local
+        and "solo Tier 1" not in fuente_local
+        and "Solo Tier 1" not in fuente_local,
+        "textos de cuentas por tier",
     )
     check(
         "local fuente: captura instantánea (sin 'más lento' ni '5-10s más')",
@@ -1101,12 +1209,17 @@ def run(check):
         f"botones={sorted(datos['buttons'])}",
     )
     check(
-        "local AppTest: métricas Tier 1 total/con sesión/pausadas",
+        "local AppTest: métricas de cuentas elegibles y desglose por tier",
         ok
-        and datos["metricas"].get("Tier 1 total") == "7"
-        and datos["metricas"].get("Tier 1 con sesión") == "6"
-        and datos["metricas"].get("Pausadas") == "1",
-        ascii(datos["metricas"])[:220],
+        and datos["metricas"].get("Cuentas elegibles") == "7"
+        and datos["metricas"].get("Con sesión") == "6"
+        and datos["metricas"].get("Pausadas") == "1"
+        and datos["metricas"].get("En verificación") == "0"
+        and datos["metricas"].get("Tier 1") == "6"
+        and datos["metricas"].get("Tier 2") == "1"
+        and datos["metricas"].get("Tier 3") == "0"
+        and datos["metricas"].get("Sin tier") == "0",
+        ascii(datos["metricas"])[:260],
     )
     seleccion = list(datos.get("seleccion_default") or [])
     check(
@@ -1126,12 +1239,12 @@ def run(check):
     )
     check(
         "local AppTest: panel informativo fijo (Chrome visible/proxies "
-        "opcionales/Tier 1)",
+        "opcionales/todas las cuentas elegibles)",
         ok
         and any(
             "Chrome visible" in info
             and "proxies opcionales" in info
-            and "Tier 1" in info
+            and "elegibles" in info
             for info in datos["infos"]
         ),
         ascii(datos["infos"])[:220],

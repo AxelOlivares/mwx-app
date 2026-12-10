@@ -2082,7 +2082,7 @@ def _formulario_firmas(cuentas: list) -> None:
 def render(usuario: dict):
     """Pagina "✍️ Change.org: Reportes": reportes, registro y firmas."""
     cabecera(
-        "✍️ CHANGE.ORG: REPORTES, REGISTRO Y FIRMAS",
+        "Change.org: reportes",
         "Reportes masivos, registro de cuentas y firmas de peticiones",
     )
 

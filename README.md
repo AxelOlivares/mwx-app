@@ -175,3 +175,59 @@ gestor-redes-telegram/
 - API Key de Google Gemini
 - API Key de Grizzly SMS (opcional)
 - Bot Token de Telegram
+
+## MWX BRANDING (ejecutable de brandeo)
+
+Ejecutable separado de MWX APP para entrar a las cuentas de X y cambiar el
+branding (foto de perfil, nombre, bio y ubicacion "Mexico"). El estilo de
+nombre/bio se deduce de la seccion: Justicia (JUS), Libertad (LIB), Movimiento
+(CI) o Institucional (IP), y se puede **mezclar la identidad** entre activista,
+ciudadana y politica.
+
+- Seleccion por seccion: filtra por Seccion/Estado y usa **Solo visibles**
+  (reemplaza la seleccion), **Sumar visibles**, **Quitar visibles** o
+  **Ninguna**. Marca/desmarca el ☑ de cada cuenta para excluirla.
+- La generacion y el brandeo usan SOLO las cuentas marcadas con ☑.
+- **Ejecutar branding** usa por defecto solo las marcadas que estén **visibles**
+  en la sección/estado actual (checkbox «Ejecutar solo las cuentas visibles»,
+  ON). Así, con el filtro JUS solo brandea esas; desactívalo para ejecutar
+  todas las marcadas.
+- Identidad: `Automático (sección/tipo)` (usa el `tipo_cuenta` de cada cuenta:
+  politica/activista/ciudadana), `Mezclar activista / ciudadana / politica`
+  (reparto ~1/3 cada uno) o un registro fijo. El registro se guarda en
+  `plan.json` y en el reporte; **no** cambia el `tipo_cuenta` del panel remoto.
+  Las bios de ciudadana llevan 1-2 faltas leves de ortografia y puntuacion
+  imperfecta (persona real, sin abusar).
+- **Navegadores: 1 a 4** (default 4). Reparte las cuentas marcadas en lotes y
+  cada lote usa su propio Chrome en paralelo para brandear mas rapido; 4 Chrome
+  consume mas RAM/CPU. Los eventos del progreso llegan de varios hilos y la app
+  los procesa en el hilo principal.
+- **Handles completos**: 2-3 palabras completas del nombre, sin conectores
+  colgantes (`de`, `por`, `la`, ...) ni una sola palabra generica; si el nombre
+  es corto se agrega `MX`/`Mexico`/`Ciudadana` o un numero. Un handle de IA
+  generico se reemplaza automaticamente y los `plan.json` viejos con handles
+  como `unidos_por` se reparan al ejecutar.
+- **Cuentas suspendidas**: cuando X confirma la suspension, la cuenta se
+  **elimina** de la BD local y del panel (limpieza; borrado definitivo) y se
+  quita de la lista. El boton **🧹 Eliminar suspendidas** limpia las que ya
+  estaban marcadas.
+- **Importacion**: `cuentas/importador.py` acepta el formato de 8 campos
+  `usuario:password:email:email_password:M.C...<token MS>:<GUID>:<auth_token
+  40hex>:<totp 16base32>` (ignora el token MS/GUID). En el dashboard tambien
+  se puede pegar la lista y elegir seccion/tipo.
+
+```bash
+build_branding.bat
+# Salida: dist/MWX BRANDING/MWX BRANDING.exe
+```
+
+- `config.json` junto al `.exe` debe tener `{"api_url": "https://mwx-api-production.up.railway.app"}`.
+- Login: usuario del API. Para ver TODA la flota, el servicio `mwx-api` debe
+  definir `MWX_BRANDING_USERS=usuario1,usuario2` y el usuario debe existir.
+- Datos locales: `%LOCALAPPDATA%/MWX Branding` (BD SQLite, plan y reportes).
+- Fotos: boton por cuenta, carpeta completa o carpeta con subcarpetas
+  `justicia/ libertad/ movimiento/ institucional/`.
+- Chrome debe estar instalado. El primer arranque puede descargar el driver.
+- El @ y la portada son opcionales y estan apagados por defecto.
+- Los proxies NO se empaquetan: copiar `data/proxies/` a
+  `%LOCALAPPDATA%/MWX Branding/data/proxies` si se quieren usar.

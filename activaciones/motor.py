@@ -344,6 +344,7 @@ _SENALES_BLOQUEO_CUENTA = (
     "actividad inusual",
     "confirma tu identidad",
     "verifica tu identidad",
+    "cuenta sin botones de interaccion",
 )
 
 MENSAJE_SESION_INVALIDA = "sesión de X expirada: renueva cookies/login"
@@ -3193,9 +3194,11 @@ class MotorActivacion:
           la cuenta; SIGUE participando en las rondas hasta superar
           `_MAX_FALLOS_TRANSITORIOS`.
         - Sesion caida real (cookies vencidas, login fallido, muro de login) y
-          anti-bot DURO/Cloudflare: la cuenta se omite el resto de la campana
-          (log claro; NUNCA se desactiva en la BD).
-        - Cualquier otro detalle no se registra.
+          bloqueo REAL de X: la cuenta se omite el resto de la campana y se
+          manda al cajon de verificacion humana (NUNCA se desactiva en la BD).
+        - Anti-bot/Cloudflare DURO: la cuenta se omite SOLO en esta campana
+          (mismo `_marcar_sesion_caida`) pero NO se toca la BD: el reto suele
+          ser transitorio/de proxy y no es un bloqueo real de la cuenta.
         """
         if _es_rechazo_x(detalle):
             self._registrar_rechazo_x(usuario, detalle)
@@ -3208,24 +3211,26 @@ class MotorActivacion:
             self._registrar_fallo_transitorio(usuario, detalle)
             return
         self._marcar_sesion_caida(usuario)
+        if _es_anti_bot_bloqueo(detalle):
+            # Reto anti-bot/Cloudflare: omitir en la campana SIN escribir en
+            # el cajon de verificacion (no es un bloqueo real de la cuenta).
+            logger.warning(
+                f"X pidió verificación anti-bot; se omite @{usuario} en esta "
+                f"campaña (NO se desactiva ni se marca para verificación)"
+            )
+            return
         if not (
             _es_error_driver_transitorio(detalle)
             or _es_error_recursos(detalle)
         ):
-            # Sesion caida REAL (login/onboarding/anti-bot duro/bloqueo de la
-            # cuenta): a la caja de verificacion humana. NUNCA por rechazos de
-            # X ni interstitials transitorios (esos ya salieron arriba).
+            # Sesion caida REAL (login/onboarding/bloqueo de la cuenta): a la
+            # caja de verificacion humana. NUNCA por rechazos de X ni
+            # interstitials transitorios (esos ya salieron arriba).
             self._marcar_verificacion_pendiente(usuario, detalle)
-        if _es_anti_bot_bloqueo(detalle):
-            logger.warning(
-                f"X pidió verificación anti-bot; se omite @{usuario} en esta "
-                f"campaña (NO se desactiva)"
-            )
-        else:
-            logger.debug(
-                f"sesion caida registrada para @{usuario}; se omite en las "
-                f"siguientes rondas"
-            )
+        logger.debug(
+            f"sesion caida registrada para @{usuario}; se omite en las "
+            f"siguientes rondas"
+        )
 
     def _marcar_verificacion_pendiente(self, usuario, detalle="",
                                        origen="activacion") -> bool:

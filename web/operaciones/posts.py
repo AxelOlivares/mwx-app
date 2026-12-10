@@ -18,7 +18,7 @@ from web.operaciones._helpers import (
 
 
 def render(usuario: dict):
-    cabecera("📰 POSTS / MANTENIMIENTOS", "Publicación de contenido")
+    cabecera("Posts y mantenimientos", "Publicación de contenido")
     
     tabs = st.tabs([
         "✍️ Publicar Texto",

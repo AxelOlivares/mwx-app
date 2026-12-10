@@ -591,11 +591,190 @@ def run(check):
             "plan: planificadas coincide con len(plan)",
             len(plan_alterno["plan"]) == 8,
         )
+
+        # ---------------- Elegibilidad por tier (roles=...) ----------------
+        roles_nuevos = ["hashtags", "cita"]
+        sel_roles = local_mod._seleccionar_cuentas(
+            cuentas_base, None, False, 10, roles=roles_nuevos
+        )
+        nombres_roles = [cuenta["usuario"] for cuenta in sel_roles["selected"]]
+        mapa_roles = sel_roles.get("roles_por_usuario") or {}
+        check(
+            "seleccion roles: Tier 1 y sin tier entran con ambos roles",
+            "tier1_a" in nombres_roles
+            and "sin_tier_d" in nombres_roles
+            and mapa_roles.get("tier1_a") == ["hashtags", "cita"]
+            and mapa_roles.get("sin_tier_d") == ["hashtags", "cita"],
+            ascii(mapa_roles)[:220],
+        )
+        check(
+            "seleccion roles: Tier 2 solo cita y Tier 3 solo rt (con URLs)",
+            "tier2_b" in nombres_roles
+            and "tier3_c" in nombres_roles
+            and mapa_roles.get("tier2_b") == ["cita"]
+            and mapa_roles.get("tier3_c") == ["rt"],
+            ascii(mapa_roles)[:220],
+        )
+        check(
+            "seleccion roles: sin sesion/pausadas siguen fuera y sin "
+            "omitidas por tier",
+            sel_roles["omitidas_sin_sesion"] == ["sin_sesion_e"]
+            and sel_roles["omitidas_pausadas"] == ["pausada_h"]
+            and sel_roles["omitidas_tier"] == [],
+            f"({sel_roles['omitidas_tier']})",
+        )
+        sin_urls_roles = local_mod._seleccionar_cuentas(
+            cuentas_base, None, False, 10, roles=["hashtags"]
+        )
+        nombres_sin_urls = [
+            cuenta["usuario"] for cuenta in sin_urls_roles["selected"]
+        ]
+        check(
+            "seleccion roles: sin URLs Tier 2/Tier 3 se omiten por tier",
+            "tier2_b" not in nombres_sin_urls
+            and "tier3_c" not in nombres_sin_urls
+            and sin_urls_roles["omitidas_tier"] == ["tier2_b", "tier3_c"]
+            and "sin_tier_d" in nombres_sin_urls
+            and (sin_urls_roles.get("roles_por_usuario") or {}).get(
+                "sin_tier_d"
+            )
+            == ["hashtags"],
+            ascii(sin_urls_roles["omitidas_tier"])[:200],
+        )
+        check(
+            "seleccion roles: el modo historico (roles=None) sigue solo Tier 1",
+            [
+                cuenta["usuario"]
+                for cuenta in local_mod._seleccionar_cuentas(
+                    cuentas_base, None, False, 10
+                )["selected"]
+            ]
+            == ["tier1_a", "cookies_f", "path_g", "tier1_i"],
+        )
+
+        plan_tiers = local_mod._construir_plan(
+            [
+                _cuenta("t1"),
+                _cuenta("t2", tier="tier2"),
+                _cuenta("t3", tier="tier3"),
+            ],
+            roles_nuevos,
+            4,
+            {},
+            49,
+            urls,
+            roles_por_usuario={
+                "t1": ["hashtags", "cita"],
+                "t2": ["cita"],
+                "t3": ["rt"],
+            },
+        )
+        roles_t1 = [a["rol"] for a in plan_tiers["por_cuenta"]["t1"]]
+        roles_t2 = [a["rol"] for a in plan_tiers["por_cuenta"]["t2"]]
+        roles_t3 = [a["rol"] for a in plan_tiers["por_cuenta"]["t3"]]
+        check(
+            "plan tiers: cada cuenta usa SOLO sus roles permitidos",
+            roles_t1 == ["hashtags", "cita", "hashtags", "cita"]
+            and roles_t2 == ["cita", "cita", "cita", "cita"]
+            and roles_t3 == ["rt", "rt", "rt", "rt"],
+            f"({roles_t1}, {roles_t2}, {roles_t3})",
+        )
+        check(
+            "plan tiers: cita y rt llevan la URL del ancla y rt sin texto",
+            plan_tiers["por_cuenta"]["t2"][0]["url"] == urls[0]
+            and plan_tiers["por_cuenta"]["t3"][0]["url"] == urls[0]
+            and all(
+                a["texto"] == "" for a in plan_tiers["por_cuenta"]["t3"]
+            ),
+        )
     finally:
         try:
             os.unlink(ruta_cookies)
         except OSError:
             pass
+
+    bot_rt = _BotBase("t3_rt")
+    ok_rt, url_rt, detalle_rt = local_mod._ejecutar_accion_local(
+        bot_rt,
+        {
+            "rol": "rt",
+            "usuario": "t3_rt",
+            "url": "https://x.com/ancla/status/1",
+            "texto": "",
+        },
+        "t3_rt",
+        "rt",
+        ["https://x.com/ancla/status/1"],
+        False,
+        True,
+        [],
+        100,
+    )
+    check(
+        "accion rt: RT simple sin cita/texto, like y sin link propio",
+        ok_rt is True
+        and url_rt == ""
+        and detalle_rt == "ok"
+        and bot_rt.citas
+        and bot_rt.citas[-1]["mensaje_cita"] == ""
+        and bot_rt.citas[-1]["dar_like"] is True
+        and bot_rt.citas[-1]["buscar_url"] is False
+        and bot_rt.citas[-1]["targets"]
+        == ["https://x.com/ancla/status/1"],
+        ascii(bot_rt.citas[-1:] if bot_rt.citas else [])[:220],
+    )
+
+    with _settings(
+        local_max_cuentas=0, limite_local_dia=49, headless=False
+    ), _campana(
+        [
+            _cuenta("mix_t1"),
+            _cuenta("mix_t2", tier="tier2"),
+            _cuenta("mix_t3", tier="tier3"),
+            _cuenta("mix_sin", tier=""),
+        ]
+    ) as entorno_mix:
+        res_mix = local_mod.ejecutar_campana_local(
+            hashtags="#mexico",
+            urls=["https://x.com/ancla/status/1"],
+            acciones_por_cuenta=2,
+            duracion_min=2,
+        )
+        roles_por_usuario = {}
+        for evento in res_mix["eventos"]:
+            roles_por_usuario.setdefault(
+                evento["usuario"], set()
+            ).add(evento["rol"])
+        check(
+            "campana tiers: T1/sin tier alternan hashtags+cita, T2 cita, T3 rt",
+            roles_por_usuario.get("mix_t1") == {"hashtags", "cita"}
+            and roles_por_usuario.get("mix_sin") == {"hashtags", "cita"}
+            and roles_por_usuario.get("mix_t2") == {"cita"}
+            and roles_por_usuario.get("mix_t3") == {"rt"},
+            ascii(
+                {u: sorted(r) for u, r in roles_por_usuario.items()}
+            )[:220],
+        )
+        check(
+            "campana tiers: resumen trae desglose por tier",
+            res_mix.get("cuentas_tier1") == 1
+            and res_mix.get("cuentas_tier2") == 1
+            and res_mix.get("cuentas_tier3") == 1
+            and res_mix.get("cuentas_sin_tier") == 1
+            and set((res_mix.get("roles_por_tier") or {}).keys())
+            == {"tier1", "tier2", "tier3", "sin_tier"},
+            ascii(res_mix.get("roles_por_tier"))[:260],
+        )
+        check(
+            "campana tiers: rt se registra como 'rt' y sin URL de publicacion",
+            any(
+                registro.get("tipo") == "rt"
+                and registro.get("usuario") == "mix_t3"
+                and registro.get("url") == ""
+                for registro in entorno_mix["registros"]
+            ),
+            ascii(entorno_mix["registros"])[:260],
+        )
 
     with _settings(
         local_max_cuentas=5, limite_local_dia=49, headless=False
@@ -1797,10 +1976,11 @@ def run(check):
     check(
         "firma: kwargs de proxy/captcha/navegadores AL FINAL y con defaults "
         "historicos",
-        list(firma_proxy)[-5:]
+        list(firma_proxy)[-7:]
         == [
             "usar_proxy", "proxies_pais", "sin_imagenes",
-            "esperar_captcha_seg", "navegadores",
+            "esperar_captcha_seg", "navegadores", "secciones",
+            "conteo_por_rol",
         ]
         and firma_proxy["usar_proxy"].default is False
         and firma_proxy["proxies_pais"].default == "mexico"

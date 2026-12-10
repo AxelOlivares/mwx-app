@@ -3850,10 +3850,705 @@ def _por_roles():
         # y, al terminar, el resumen; aqui no se pinta nada mas.
 
 
+URLS_PRUEBA_REDAMLO = """https://x.com/RedAMLOmx/status/2127882735364567104?a=AkLLwOWVJGoy2lmOCgA&s=08
+https://x.com/RedAMLOmx/status/2127874314213204196?a=UsAYNCeofc1HFWt-OQI&s=08
+https://x.com/RedAMLOmx/status/2127869673807192081?a=zkKf7TVFznFx2Aq2Rsg&s=08
+https://x.com/RedAMLOmx/status/2127642475237965825?a=JONcOB8GjAQZwjXEGIE&s=08
+https://x.com/RedAMLOmx/status/2127640584198160412?a=s26gpmAax5RbTcAD5io&s=08
+https://x.com/RedAMLOmx/status/2127630863923855727?a=9WRjsGNhNoDubBXZvIo&s=08
+https://x.com/RedAMLOmx/status/2127941641931493840?a=MOOs_hmELhzJn_HFNiM&s=08
+https://x.com/RedAMLOmx/status/2128101353729692142?a=0SGsTVjy1fFSZf4ytqw&s=08
+https://x.com/RedAMLOmx/status/2128128749233168655?a=mkFnkZx6mECRtsL3AAE&s=08
+https://x.com/RedAMLOmx/status/2128308655506260460?a=LVw7re9MsqMP0_6i7yo&s=08
+https://x.com/RedAMLOmx/status/2128307799952146935?a=HSGd2RfjnqLO6TN83e4&s=08
+https://x.com/RedAMLOmx/status/2128774566394695853?a=u061nZ_d3qz4ll27VTk&s=08
+https://x.com/RedAMLOmx/status/2128779458886652045?a=HG3vzRLxbGBzKFNR9YI&s=08
+https://x.com/RedAMLOmx/status/2128781959383978347?a=UYy-s41WpaLGeiD3LOU&s=08
+https://x.com/RedAMLOmx/status/2128784014584496546?a=S4Gc3ElugR5ovzb8ooA&s=08
+https://x.com/RedAMLOmx/status/2128786374559986112?a=ngtoEg9AFdS6jitNsHs&s=08"""
+
+# Roles del plan por seccion (orden de los inputs en la UI).
+ROLES_SECCION = ("cita", "comentario", "hashtags", "rt", "like")
+ETIQUETAS_ROL_SECCION = {
+    "cita": "💬 Retweet con cita",
+    "comentario": "🗣️ Comentarios",
+    "hashtags": "📝 Posteos",
+    "rt": "🔁 Retweets simples",
+    "like": "❤️ Likes",
+}
+
+
+def _cargar_cuentas_seccion_local() -> list:
+    """Cuentas twitter activas con seccion, tier, sesion y pausa (para la UI)."""
+    import os
+
+    from core.database import get_db_session
+    from core.models import Cuenta
+    from core.secciones import normalizar_seccion
+    from core.tiers import normalizar_tier
+
+    def _con_sesion(cuenta) -> bool:
+        if str(getattr(cuenta, "auth_token", "") or "").strip():
+            return True
+        cookies_json = getattr(cuenta, "cookies_json", None)
+        if cookies_json:
+            crudo = str(cookies_json).strip()
+            if crudo and crudo.lower() not in ("[]", "{}", "null", "none"):
+                return True
+        ruta = str(getattr(cuenta, "cookies_path", "") or "").strip()
+        if not ruta:
+            return False
+        try:
+            from core.config import resolver_ruta
+
+            return os.path.isfile(resolver_ruta(ruta))
+        except Exception:
+            return False
+
+    try:
+        with get_db_session() as db:
+            filas = (
+                db.query(Cuenta)
+                .filter(Cuenta.plataforma == "twitter", Cuenta.activa == True)  # noqa: E712
+                .order_by(Cuenta.usuario)
+                .all()
+            )
+            return [
+                {
+                    "usuario": c.usuario,
+                    "seccion": normalizar_seccion(getattr(c, "seccion", "")),
+                    "tier": normalizar_tier(getattr(c, "tier_calidad", "")),
+                    "tiene_sesion": _con_sesion(c),
+                    "pausada": bool(getattr(c, "pausada_activacion", False)),
+                    "verificacion": bool(
+                        getattr(c, "verificacion_pendiente", False)
+                    ),
+                }
+                for c in filas
+            ]
+    except Exception as e:
+        st.error(f"No se pudieron cargar las cuentas: {e}")
+        return []
+
+
+def _lanzar_local_seccion(
+    usuarios,
+    secciones,
+    conteo,
+    urls_texto,
+    texto_base,
+    contexto,
+    hashtags,
+    narrativa,
+    navegadores,
+    duracion_min,
+    limite_dia,
+    pausa,
+    usar_proxy,
+    sin_imagenes,
+    capturar_url,
+    permitir_pausadas,
+    dejar_abierto,
+    esperar_captcha_seg,
+) -> None:
+    """Lanza la campana local por seccion y registra su progreso (nunca lanza)."""
+    from web.operaciones import local as local_ui
+
+    if local_ui._campana_en_curso() is not None:
+        st.warning(
+            "⛔ Ya hay una campaña local en curso: usa «⛔ Detener» del panel "
+            "de arriba o espera a que termine."
+        )
+        return
+    try:
+        from activaciones.local import ejecutar_campana_local
+    except Exception as e:  # noqa: BLE001
+        st.error(f"El backend local no está disponible: {e}")
+        return
+
+    evento = threading.Event()
+    holder = {"id": ""}
+
+    def _callback(evento_motor):
+        local_ui._anotar_evento(holder["id"], evento_motor)
+
+    parametros = {
+        "usuarios": list(usuarios),
+        "secciones": list(secciones or []),
+        "conteo_por_rol": dict(conteo or {}),
+        "urls": urls_texto,
+        "texto_base": texto_base,
+        "contexto": contexto,
+        "hashtags": hashtags,
+        "navegadores": int(navegadores),
+        "duracion_min": int(duracion_min),
+        "limite_dia": int(limite_dia),
+        "pausa_entre_acciones_seg": int(pausa),
+        "capturar_url": bool(capturar_url),
+        "usar_proxy": bool(usar_proxy),
+        "sin_imagenes": bool(sin_imagenes),
+    }
+
+    def _runner():
+        resumen = {}
+        error_lanzamiento = None
+        try:
+            resumen = ejecutar_campana_local(
+                usuarios=list(usuarios),
+                urls=urls_texto,
+                hashtags=hashtags,
+                texto_base=texto_base,
+                contexto=contexto,
+                narrativa=narrativa,
+                menciones="",
+                imagenes=None,
+                probabilidad_imagen=0,
+                acciones_por_cuenta=sum(int(v) for v in (conteo or {}).values()),
+                duracion_min=int(duracion_min),
+                limite_dia=int(limite_dia),
+                dar_like=False,
+                permitir_pausadas=bool(permitir_pausadas),
+                dejar_abierto=bool(dejar_abierto),
+                cancelar=evento,
+                callback=_callback,
+                pausa_entre_acciones_seg=int(pausa),
+                capturar_url=bool(capturar_url),
+                usar_proxy=bool(usar_proxy),
+                sin_imagenes=bool(sin_imagenes),
+                esperar_captcha_seg=int(esperar_captcha_seg),
+                navegadores=int(navegadores),
+                secciones=list(secciones or []),
+                conteo_por_rol=dict(conteo or {}),
+            )
+        except BaseException as e:  # noqa: BLE001
+            error_lanzamiento = e
+        finally:
+            local_ui._finalizar_campana(
+                holder["id"],
+                resumen=resumen if isinstance(resumen, dict) else {},
+                error=error_lanzamiento,
+            )
+
+    hilo = threading.Thread(
+        target=_runner, daemon=True, name="activacion-seccion-local"
+    )
+    id_campana = local_ui._registrar_campana(
+        hilo=hilo, evento=evento, parametros=parametros
+    )
+    if not id_campana:
+        st.warning(
+            "⛔ Ya hay una campaña local en curso: espera a que termine antes "
+            "de lanzar otra."
+        )
+        return
+    holder["id"] = id_campana
+    try:
+        hilo.start()
+    except BaseException as e:  # noqa: BLE001
+        local_ui._finalizar_campana(id_campana, resumen={}, error=e)
+        st.error(f"No se pudo iniciar la campaña local: {e}")
+        return
+    st.rerun()
+
+
+def _resumen_elegibles_seccion(
+    filas_seccion, usuarios_sel, permitir_pausadas=False
+) -> dict:
+    """Resumen de las cuentas seleccionadas que SI pueden ejecutarse.
+
+    El backend local omite las cuentas sin sesion, las que estan en el cajon
+    de verificacion y (salvo `permitir_pausadas`) las pausadas para
+    activacion. Si TODAS las seleccionadas caen en esos casos no se abre
+    ningun Chrome: este resumen permite avisarlo ANTES de lanzar."""
+    por_usuario = {
+        fila.get("usuario"): fila for fila in (filas_seccion or [])
+    }
+    seleccionadas = [
+        por_usuario[usuario]
+        for usuario in (usuarios_sel or [])
+        if usuario in por_usuario
+    ]
+    verificacion = [
+        fila["usuario"] for fila in seleccionadas if fila.get("verificacion")
+    ]
+    pausadas = [
+        fila["usuario"]
+        for fila in seleccionadas
+        if fila.get("pausada") and not permitir_pausadas
+    ]
+    sin_sesion = [
+        fila["usuario"]
+        for fila in seleccionadas
+        if not fila.get("tiene_sesion")
+    ]
+    elegibles = [
+        fila
+        for fila in seleccionadas
+        if fila.get("tiene_sesion")
+        and not fila.get("verificacion")
+        and (permitir_pausadas or not fila.get("pausada"))
+    ]
+    omitidas_usuarios = list(
+        dict.fromkeys(verificacion + pausadas + sin_sesion)
+    )
+    return {
+        "total": len(seleccionadas),
+        "elegibles": len(elegibles),
+        "verificacion": len(verificacion),
+        "pausadas": len(pausadas),
+        "sin_sesion": len(sin_sesion),
+        "omitidas": len(omitidas_usuarios),
+        "verificacion_usuarios": verificacion,
+        "pausadas_usuarios": pausadas,
+        "sin_sesion_usuarios": sin_sesion,
+        "omitidas_usuarios": omitidas_usuarios,
+    }
+
+
+def _mensaje_sin_elegibles_seccion(resumen: dict) -> str:
+    """Mensaje accionable cuando NINGUNA cuenta seleccionada puede correr."""
+    pistas = []
+    if resumen["verificacion"]:
+        pistas.append(
+            "Ve a Cuentas → 🚦 Verificación para reactivar las que están en "
+            "el cajón"
+        )
+    if resumen["pausadas"]:
+        pistas.append(
+            "marca «Incluir cuentas pausadas» si quieres usar las pausadas"
+        )
+    if resumen["sin_sesion"]:
+        pistas.append("renueva la sesión/cookies de las que no tienen sesión")
+    pista = "; ".join(pistas) or "revisa la selección de cuentas"
+    return (
+        f"⛔ Ninguna de las {resumen['total']} cuentas seleccionadas puede "
+        f"ejecutarse: {resumen['verificacion']} en verificación, "
+        f"{resumen['pausadas']} pausadas, {resumen['sin_sesion']} sin sesión. "
+        f"{pista}. No se abrirá Chrome."
+    )
+
+
+def _mensaje_omitidas_seccion(resumen: dict, limite: int = 5) -> str:
+    """Aviso para las seleccionadas que el backend va a omitir."""
+    nombres = ", ".join(
+        f"@{usuario}" for usuario in resumen["omitidas_usuarios"][:limite]
+    )
+    resto = len(resumen["omitidas_usuarios"]) - limite
+    if resto > 0:
+        nombres += f" y {resto} más"
+    verbo_ejecutar = (
+        "se ejecutará" if resumen["elegibles"] == 1 else "se ejecutarán"
+    )
+    verbo_omitir = "Se omitirá" if resumen["omitidas"] == 1 else "Se omitirán"
+    return (
+        f"⚠️ Solo {resumen['elegibles']} de {resumen['total']} cuentas "
+        f"seleccionadas {verbo_ejecutar}. {verbo_omitir} "
+        f"{resumen['omitidas']}: {resumen['verificacion']} en verificación, "
+        f"{resumen['pausadas']} pausadas, {resumen['sin_sesion']} sin sesión. "
+        f"Omitidas: {nombres}."
+    )
+
+
+def _por_seccion_local():
+    """Pestana C: activacion de una SECCION completa (local y por cantidades).
+
+    Pensada para el flujo del dueño en su laptop: elige Justicia/Libertad/
+    Movimiento/IP (sin exigir Tier 1), define cuantas citas/comentarios/posts/
+    RT/likes por cuenta, pega las URLs ancla y lanza con 1-3 Chromes visibles.
+    No carga imagenes de X (ahorro de datos/proxies) y el progreso se reusa de
+    la operacion LOCAL (panel persistente + paro total)."""
+    from web.operaciones import local as local_ui
+
+    st.markdown("### 🏛️ Activación por sección (local, por cantidades)")
+    st.caption(
+        "Activa un GRUPO COMPLETO (Justicia, Libertad, Movimiento o IP) sin "
+        "pedir Tier 1. Tú defines cuántas citas, comentarios, posteos, RT y "
+        "likes hace CADA cuenta. Corre en tu laptop con Chrome visible."
+    )
+    if getattr(settings, "headless", False):
+        st.warning(
+            "⚠️ El dashboard está en modo headless: esta pestaña necesita Chrome "
+            "visible. Define `HEADLESS=false` (o corre el dashboard en tu "
+            "computadora) antes de lanzar."
+        )
+
+    # Panel persistente de la campana local (mismo registro que la operacion
+    # LOCAL): sobrevive recargas y navegacion entre operaciones.
+    local_ui._render_proceso_activo()
+    if local_ui._campana_en_curso() is not None:
+        st.caption(
+            "🚦 Hay una campaña local en curso: usa el panel de arriba para "
+            "detenerla o esperar a que termine."
+        )
+        return
+
+    filas = _cargar_cuentas_seccion_local()
+    if not filas:
+        st.info("No hay cuentas twitter activas. Importa/activa cuentas primero.")
+        return
+
+    # ---------------- Sección ----------------
+    opciones = [OPCION_TODAS_SECCIONES] + [
+        etiqueta_seccion(clave) for clave in SECCIONES
+    ]
+    try:
+        indice_default = 1 + list(SECCIONES).index("JUS")
+    except ValueError:
+        indice_default = 0
+    seccion_opcion = st.selectbox(
+        "Sección a activar",
+        opciones,
+        index=indice_default,
+        key="act_seccion_grupo",
+        help=(
+            "Se usan SOLO las cuentas de esa sección. «Todas» = las 4 "
+            "secciones con asignación (las cuentas sin sección quedan fuera)."
+        ),
+    )
+    if seccion_opcion == OPCION_TODAS_SECCIONES:
+        secciones_sel = list(SECCIONES)
+    else:
+        secciones_sel = [normalizar_seccion(seccion_opcion)]
+    filas_seccion = [f for f in filas if f.get("seccion") in secciones_sel]
+    con_sesion = [f for f in filas_seccion if f.get("tiene_sesion")]
+    st.info(
+        f"👥 **{etiqueta_seccion(secciones_sel[0]) if len(secciones_sel) == 1 else 'Todas'}**: "
+        f"{len(filas_seccion)} cuentas activas · {len(con_sesion)} con sesión · "
+        f"{sum(1 for f in filas_seccion if f.get('pausada'))} pausadas · "
+        f"{sum(1 for f in filas_seccion if f.get('verificacion'))} en verificación."
+    )
+
+    # ---------------- Cuentas ----------------
+    etiqueta_por_usuario = {}
+    for fila in filas_seccion:
+        tier = fila.get("tier") or ""
+        etiqueta = f"@{fila['usuario']}"
+        if tier:
+            etiqueta += f" · {tier.replace('tier', 'Tier ')}"
+        if fila.get("pausada"):
+            etiqueta += " · ⏸️ pausada"
+        if fila.get("verificacion"):
+            etiqueta += " · 🚦 verificación"
+        if not fila.get("tiene_sesion"):
+            etiqueta += " · ⚠️ sin sesión"
+        etiqueta_por_usuario[etiqueta] = fila["usuario"]
+    etiquetas = list(etiqueta_por_usuario)
+    clave_cuentas = "act_seccion_cuentas_" + "_".join(
+        str(clave) for clave in secciones_sel
+    )
+    default_etiquetas = [
+        etiqueta
+        for etiqueta in etiquetas
+        if etiqueta_por_usuario[etiqueta]
+        in {
+            f["usuario"]
+            for f in con_sesion
+            if not f.get("pausada") and not f.get("verificacion")
+        }
+    ]
+    seleccion = st.multiselect(
+        f"Cuentas de la sección (máx. {len(etiquetas)})",
+        etiquetas,
+        default=default_etiquetas,
+        key=clave_cuentas,
+        help=(
+            "Por defecto entran TODAS las que tienen sesión y no están "
+            "pausadas/en verificación. Puedes quitar o agregar cuentas."
+        ),
+    )
+    usuarios_sel = [
+        etiqueta_por_usuario[etiqueta]
+        for etiqueta in seleccion
+        if etiqueta in etiqueta_por_usuario
+    ]
+    st.caption(
+        f"Seleccionadas: **{len(usuarios_sel)}** · el backend omite las que no "
+        "tengan sesión o estén en el cajón de verificación."
+    )
+
+    # ---------------- Cantidades por cuenta ----------------
+    st.markdown("#### 🎚️ Acciones por cuenta")
+    st.caption(
+        "Define cuántas hace CADA cuenta seleccionada. Ejemplo del dueño: 1 "
+        "cita + 1 comentario (y 0 en el resto) para atacar las publicaciones "
+        "ancla con toda la sección Justicia."
+    )
+    conteo = {}
+    columnas = st.columns(len(ROLES_SECCION))
+    default_por_rol = {"cita": 1, "comentario": 1, "hashtags": 0, "rt": 0, "like": 0}
+    for columna, rol in zip(columnas, ROLES_SECCION):
+        with columna:
+            clave = f"act_seccion_n_{rol}"
+            if clave not in st.session_state:
+                st.session_state[clave] = default_por_rol.get(rol, 0)
+            conteo[rol] = st.number_input(
+                ETIQUETAS_ROL_SECCION[rol],
+                min_value=0,
+                max_value=49,
+                step=1,
+                key=clave,
+                help="0 = no se compra ese tipo de acción.",
+            )
+    total_por_cuenta = sum(int(valor) for valor in conteo.values())
+    if total_por_cuenta <= 0:
+        st.error("⛔ Pon al menos 1 acción por cuenta.")
+    elif total_por_cuenta > 49:
+        st.warning(
+            f"⚠️ {total_por_cuenta} acciones por cuenta superan el tope diario "
+            "de X (49): el backend lo recortará."
+        )
+    else:
+        st.caption(
+            f"📋 Total por cuenta: **{total_por_cuenta}** · total estimado de "
+            f"la campaña: **{total_por_cuenta * len(usuarios_sel)}** acciones."
+        )
+
+    # ---------------- URLs ancla ----------------
+    st.markdown("#### 🔗 Publicaciones objetivo")
+    if "act_seccion_urls" not in st.session_state:
+        st.session_state["act_seccion_urls"] = URLS_PRUEBA_REDAMLO
+    urls_texto = st.text_area(
+        "URLs de los tweets ancla (una por línea)",
+        height=150,
+        key="act_seccion_urls",
+        help=(
+            "Se reparten al azar entre citas, comentarios, RT y likes. Ya viene "
+            "el lote de 16 publicaciones de @RedAMLOmx listo para probar."
+        ),
+    )
+    if st.button(
+        "📥 Cargar lote de prueba de @RedAMLOmx (16 URLs)",
+        key="act_seccion_urls_demo",
+    ):
+        st.session_state["act_seccion_urls"] = URLS_PRUEBA_REDAMLO
+        st.rerun()
+    urls_lista = [
+        linea.strip()
+        for linea in str(urls_texto or "").splitlines()
+        if linea.strip().lower().startswith(("http://", "https://"))
+    ]
+    st.caption(f"🔗 {len(urls_lista)} URL(s) detectadas (máx. 50).")
+
+    # ---------------- Textos ----------------
+    with st.expander("✍️ Textos de la campaña (opcional)", expanded=False):
+        texto_base = st.text_area(
+            "Texto base de la cita",
+            height=70,
+            key="act_seccion_texto_base",
+            placeholder="Ej. Esto es importante para México",
+            help=(
+                "La IA lo varía por cuenta según su registro y perfil (máx. "
+                "280 caracteres)."
+            ),
+        )
+        contexto = st.text_area(
+            "Contexto / tema para posts y comentarios",
+            height=80,
+            key="act_seccion_contexto",
+            placeholder="Ej. la situación del país y la participación ciudadana",
+            help=(
+                "Tema para la IA. No se copia literal: cada cuenta lo redacta "
+                "con su propio registro."
+            ),
+        )
+        hashtags = st.text_area(
+            "Hashtags de los posteos (separados por espacio o coma)",
+            height=70,
+            key="act_seccion_hashtags",
+            placeholder="#Mexico, #Comunidad",
+            help="Solo se usan si pediste posteos (mayor a 0).",
+        )
+        narrativa = st.text_area(
+            "Trasfondo / noticias (NO se publica)",
+            height=70,
+            key="act_seccion_narrativa",
+            placeholder="Datos de contexto: solo referencia interna.",
+        )
+
+    # ---------------- Ritmo y navegadores ----------------
+    st.markdown("#### ⚙️ Ritmo y navegadores")
+    col_nav, col_pausa, col_ventana, col_tope = st.columns(4)
+    with col_nav:
+        navegadores = st.number_input(
+            "🪟 Navegadores simultáneos",
+            min_value=1,
+            max_value=3,
+            value=2,
+            step=1,
+            key="act_seccion_navegadores",
+            help=(
+                "Más navegadores = más velocidad, pero más RAM/CPU. 2-3 es "
+                "seguro en una laptop moderna."
+            ),
+        )
+    with col_pausa:
+        pausa = st.number_input(
+            "⏱️ Pausa entre acciones (s)",
+            min_value=1,
+            max_value=120,
+            value=2,
+            step=1,
+            key="act_seccion_pausa",
+        )
+    with col_ventana:
+        duracion_min = st.number_input(
+            "⏳ Ventana máxima (min)",
+            min_value=5,
+            max_value=180,
+            value=60,
+            step=5,
+            key="act_seccion_duracion",
+            help="Es un MÁXIMO: con la pausa de 2 s la campaña termina antes.",
+        )
+    with col_tope:
+        limite_dia = st.number_input(
+            "📅 Tope diario por cuenta",
+            min_value=0,
+            max_value=49,
+            value=49,
+            step=1,
+            key="act_seccion_limite",
+            help="49 = límite aproximado de X para cuentas no premium.",
+        )
+
+    col_proxy, col_img, col_link = st.columns(3)
+    with col_proxy:
+        usar_proxy = st.checkbox(
+            "🌐 Usar proxies (MX)",
+            value=True,
+            key="act_seccion_proxy",
+            help=(
+                "Un proxy sticky por cuenta. Si no hay proxies válidos la "
+                "campaña aborta sin abrir Chrome (no sale por tu IP). Con 50 "
+                "cuentas la validación previa tarda ~1 min."
+            ),
+        )
+    with col_img:
+        sin_imagenes = st.checkbox(
+            "🖼️ No cargar imágenes (ahorra datos)",
+            value=True,
+            key="act_seccion_sin_imagenes",
+            help=(
+                "Bloquea imágenes/video del timeline para gastar menos proxy. "
+                "No afecta la publicación de texto."
+            ),
+        )
+    with col_link:
+        capturar_url = st.checkbox(
+            "🔗 Capturar enlace",
+            value=True,
+            key="act_seccion_capturar",
+            help=(
+                "Toma el link del aviso de X y del timeline SIN abrir el perfil "
+                "(~1-2 s por acción). Desactívalo solo si priorizas velocidad."
+            ),
+        )
+
+    with st.expander("⚙️ Opciones avanzadas", expanded=False):
+        col_captcha, col_abierto = st.columns(2)
+        with col_captcha:
+            esperar_captcha_seg = st.number_input(
+                "🧠 Esperar captcha manual (s)",
+                min_value=0,
+                max_value=300,
+                value=0,
+                step=15,
+                key="act_seccion_captcha",
+                help=(
+                    "0 = si X pide reto, la cuenta se omite y la campaña sigue "
+                    "(rápido). Con Chrome visible puedes poner 60 y resolverlo."
+                ),
+            )
+        with col_abierto:
+            dejar_abierto = st.checkbox(
+                "🪟 Dejar Chrome abierto al terminar",
+                value=False,
+                key="act_seccion_dejar_abierto",
+            )
+        permitir_pausadas = st.checkbox(
+            "🔕 Incluir cuentas pausadas (no recomendado)",
+            value=False,
+            key="act_seccion_pausadas",
+        )
+
+    # ---------------- Elegibilidad ----------------
+    # El backend omite cuentas sin sesion / en verificacion / pausadas: si
+    # TODAS las seleccionadas caen ahi no abre ningun Chrome. Avisarlo antes
+    # de lanzar (el dueño reportaba "no abren los navegadores" sin saber por que).
+    resumen_elegibles = _resumen_elegibles_seccion(
+        filas_seccion, usuarios_sel, permitir_pausadas=bool(permitir_pausadas)
+    )
+    if usuarios_sel and resumen_elegibles["elegibles"] <= 0:
+        st.error(_mensaje_sin_elegibles_seccion(resumen_elegibles))
+    elif resumen_elegibles["omitidas"] > 0:
+        st.warning(_mensaje_omitidas_seccion(resumen_elegibles))
+
+    # ---------------- Lanzar ----------------
+    st.divider()
+    if st.button(
+        "▶️ Ejecutar activación por sección",
+        type="primary",
+        key="act_seccion_lanzar",
+        use_container_width=True,
+    ):
+        if not usuarios_sel:
+            st.error("⛔ Selecciona al menos una cuenta de la sección.")
+            return
+        resumen_lanzar = _resumen_elegibles_seccion(
+            filas_seccion, usuarios_sel, permitir_pausadas=bool(permitir_pausadas)
+        )
+        if resumen_lanzar["elegibles"] <= 0:
+            # El st.error ya se pinto arriba (mismo run): no abrir Chrome.
+            return
+        if total_por_cuenta <= 0:
+            st.error("⛔ El plan necesita al menos 1 acción por cuenta.")
+            return
+        requiere_urls = any(
+            int(conteo.get(rol, 0)) > 0
+            for rol in ("cita", "comentario", "rt", "like")
+        )
+        if requiere_urls and not urls_lista:
+            st.error(
+                "⛔ El plan pide citas/comentarios/RT/likes: pega al menos una "
+                "URL ancla."
+            )
+            return
+        if int(conteo.get("hashtags", 0)) > 0 and not (
+            str(hashtags or "").strip()
+            or str(contexto or "").strip()
+            or str(narrativa or "").strip()
+        ):
+            st.error(
+                "⛔ Pediste posteos pero no hay material: escribe hashtags, "
+                "contexto o trasfondo."
+            )
+            return
+        _lanzar_local_seccion(
+            usuarios=usuarios_sel,
+            secciones=secciones_sel,
+            conteo={rol: int(valor) for rol, valor in conteo.items() if int(valor) > 0},
+            urls_texto=urls_texto,
+            texto_base=str(texto_base or "").strip(),
+            contexto=str(contexto or "").strip(),
+            hashtags=str(hashtags or "").strip(),
+            narrativa=str(narrativa or "").strip(),
+            navegadores=int(navegadores),
+            duracion_min=int(duracion_min),
+            limite_dia=int(limite_dia),
+            pausa=int(pausa),
+            usar_proxy=bool(usar_proxy),
+            sin_imagenes=bool(sin_imagenes),
+            capturar_url=bool(capturar_url),
+            permitir_pausadas=bool(permitir_pausadas),
+            dejar_abierto=bool(dejar_abierto),
+            esperar_captcha_seg=int(esperar_captcha_seg),
+        )
+
+
 def render(usuario: dict):
     cabecera(
-        "🎯 ACTIVACIÓN MASIVA",
-        "RT con cita masivo y estrategia de tiers (Curva de Aceleración)",
+        "Activación masiva",
+        "RT con cita masivo, estrategia de tiers y activación por sección en local",
     )
 
     st.info(
@@ -3862,12 +4557,20 @@ def render(usuario: dict):
         f"anti-spam. Solo cambia algo en «⚙️ Opciones avanzadas» si hace "
         f"falta (en Railway NO conviene pasar de 3-4 navegadores: si Chrome "
         f"crashea, la campaña se frena; `MAX_BROWSERS={settings.max_browsers}`). "
-        f"Headless: **{settings.headless}**."
+        f"Headless: **{settings.headless}**. "
+        f"Para activar una SECCIÓN completa en tu laptop (sin exigir Tier 1) "
+        f"usa la pestaña **🏛️ Por sección (local)**."
     )
 
-    tabs = st.tabs(["🎯 Cita masiva", "🏅 Estrategia de Tiers"])
+    tabs = st.tabs([
+        "🎯 Cita masiva",
+        "🏅 Estrategia de Tiers",
+        "🏛️ Por sección (local)",
+    ])
     with tabs[0]:
         _cita_masiva()
     with tabs[1]:
         _por_roles()
+    with tabs[2]:
+        _por_seccion_local()
 

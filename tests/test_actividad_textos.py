@@ -515,6 +515,7 @@ def test_unicos_y_estilo(check):
 
     problemas_signos = []
     problemas_acentos = []
+    textos_ciudadana = []
     for i, cuenta in enumerate(cuentas):
         textos = salida[cuenta["usuario"]]
         registro = cuenta["registro"]
@@ -523,6 +524,7 @@ def test_unicos_y_estilo(check):
                 if "¿" in t or "¡" in t:
                     problemas_signos.append((cuenta["usuario"], t))
         if registro == "ciudadana":
+            textos_ciudadana.extend(textos)
             for t in textos:
                 if any(c in _VOCALES_ACENTO for c in _sin_tags(t)):
                     problemas_acentos.append((cuenta["usuario"], t))
@@ -531,10 +533,22 @@ def test_unicos_y_estilo(check):
         problemas_signos == [],
         repr(problemas_signos[:2]),
     )
+    caricatura = [
+        t
+        for t in textos_ciudadana
+        if re.search(
+            r"\b(k|pa|xq|tons|haiga|grasias|jente|mejico)\b", t, re.IGNORECASE
+        )
+    ]
+    con_tildes = [
+        t
+        for t in textos_ciudadana
+        if any(c in _VOCALES_ACENTO for c in _sin_tags(t))
+    ]
     check(
-        "registro: ciudadana sin tildes fuera de los hashtags",
-        problemas_acentos == [],
-        repr(problemas_acentos[:2]),
+        "registro: ciudadana conserva tildes y NO caricaturiza (sin k/pa/xq/tons/haiga)",
+        len(con_tildes) >= 1 and not caricatura,
+        f"tildes={len(con_tildes)}/{len(textos_ciudadana)} caricatura={caricatura[:2]}",
     )
     check(
         "estilo: _humanizar_por_registro es determinista por semilla",

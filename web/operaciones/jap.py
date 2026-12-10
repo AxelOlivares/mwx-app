@@ -1027,7 +1027,7 @@ def render(usuario: dict):
         )
         return
     cabecera(
-        "🛒 JAP: COMPRAR ENGAGEMENT",
+        "JAP: comprar engagement",
         "Panel externo de likes, vistas, seguidores y comentarios",
     )
     st.markdown(

@@ -11,7 +11,7 @@ from web.operaciones._helpers import (
 
 
 def render(usuario: dict):
-    cabecera("⚡ RTS / ACTIVACIONES", "Retweets masivos y activación de cuentas")
+    cabecera("RT y activaciones", "Retweets masivos y activación de cuentas")
     
     tabs = st.tabs([
         "🔁 Retweet Masivo",

@@ -305,6 +305,7 @@ def test_senales_bloqueo(check):
         "Detectamos actividad inusual",
         "Confirma tu identidad para continuar",
         "Verifica tu identidad para usar X",
+        "cuenta sin botones de interaccion (posible limitacion/restriccion de X)",
     )
     for texto in textos:
         check(
@@ -574,6 +575,41 @@ def test_local_marcar_pendiente(check):
         f"({llamadas_lock})",
     )
 
+    # --- Anti-bot/Cloudflare en la accion: se omite SOLO en la campana ---
+    llamadas_anti: list = []
+
+    def _marcar_anti(usuario, motivo="", origen="", plataforma="twitter"):
+        llamadas_anti.append(usuario)
+        return True
+
+    clase_anti = _clase_bot(
+        fallos_post={
+            "anti_user": (
+                "X pidió verificación anti-bot (Cloudflare); sesión no confirmada"
+            )
+        }
+    )
+    with _parches((verificacion_mod, "marcar_pendiente", _marcar_anti)):
+        with _settings(
+            local_max_cuentas=5, limite_local_dia=49, headless=False
+        ):
+            with _campana_local([_cuenta_local("anti_user")], clase_anti):
+                res_anti = local_mod.ejecutar_campana_local(
+                    usuarios=["anti_user"],
+                    hashtags="#mexico",
+                    acciones_por_cuenta=1,
+                    duracion_min=1,
+                )
+    check(
+        "campana: anti-bot omite la cuenta SIN escribir en el cajon",
+        res_anti["fallidas"] == 1
+        and res_anti["omitidas_sin_sesion"] == 1
+        and res_anti["verificaciones_marcadas"] == 0
+        and llamadas_anti == [],
+        f"(omitidas={res_anti['omitidas_sin_sesion']}, "
+        f"marcadas={res_anti['verificaciones_marcadas']}, {llamadas_anti})",
+    )
+
 
 # --------------------------------------------------------------------------- #
 # (4) Motor: _registrar_sesion_caida / _procesar_suspension_cuenta
@@ -606,8 +642,38 @@ def test_motor_registrar_sesion(check):
             "anti", "X pidió verificación anti-bot (Cloudflare); no confirmada"
         )
         check(
-            "anti-bot duro: tambien va al cajon",
-            len(llamadas) == 2 and llamadas[1]["usuario"] == "anti",
+            "anti-bot duro: se omite en la campana SIN ir al cajon",
+            motor._sesion_caida("anti") and len(llamadas) == 1,
+            f"({llamadas})",
+        )
+        motor._registrar_sesion_caida(
+            "anti2", "Cloudflare: challenges.cloudflare.com (just a moment)"
+        )
+        check(
+            "anti-bot 'just a moment': tampoco escribe en el cajon",
+            motor._sesion_caida("anti2") and len(llamadas) == 1,
+            f"({llamadas})",
+        )
+        motor._registrar_sesion_caida(
+            "expirada", "sesión de X expirada: se pidió login"
+        )
+        check(
+            "sesion expirada: SI va al cajon",
+            motor._sesion_caida("expirada")
+            and len(llamadas) == 2
+            and llamadas[1]["usuario"] == "expirada",
+            f"({llamadas})",
+        )
+        motor._registrar_sesion_caida(
+            "sin_botones",
+            "Exception: cuenta sin botones de interaccion "
+            "(posible limitacion/restriccion de X)",
+        )
+        check(
+            "'cuenta sin botones de interaccion': SI va al cajon",
+            motor._sesion_caida("sin_botones")
+            and len(llamadas) == 3
+            and llamadas[2]["usuario"] == "sin_botones",
             f"({llamadas})",
         )
         motor._registrar_sesion_caida(
@@ -615,19 +681,19 @@ def test_motor_registrar_sesion(check):
         )
         check(
             "rechazo definitivo de X: NO va al cajon",
-            len(llamadas) == 2 and motor._sesion_caida("rechazo"),
+            len(llamadas) == 3 and motor._sesion_caida("rechazo"),
             f"({llamadas})",
         )
         motor._registrar_sesion_caida("inter1", "something went wrong")
         check(
             "interstitial transitorio: NO va al cajon (1er fallo)",
-            len(llamadas) == 2 and not motor._sesion_caida("inter1"),
+            len(llamadas) == 3 and not motor._sesion_caida("inter1"),
             f"({llamadas})",
         )
         motor._registrar_sesion_caida("inter1", "something went wrong")
         check(
             "interstitial transitorio: se omite al 2do fallo SIN marcar",
-            len(llamadas) == 2 and motor._sesion_caida("inter1"),
+            len(llamadas) == 3 and motor._sesion_caida("inter1"),
             f"({llamadas})",
         )
         motor._registrar_sesion_caida(
@@ -635,7 +701,7 @@ def test_motor_registrar_sesion(check):
         )
         check(
             "driver/renderer: NO va al cajon",
-            len(llamadas) == 2 and not motor._sesion_caida("driver"),
+            len(llamadas) == 3 and not motor._sesion_caida("driver"),
             f"({llamadas})",
         )
 
@@ -657,11 +723,29 @@ def test_motor_registrar_sesion(check):
             "bloqueo con cuenta_suspendida: NO desactiva y SI marca pendiente",
             resultado is False
             and desactivadas == []
-            and len(llamadas) == 3
+            and len(llamadas) == 4
             and llamadas[-1]["usuario"] == "sosp"
             and motor._sesion_caida("sosp"),
             f"(resultado={resultado}, desactivadas={desactivadas}, "
             f"llamadas={llamadas[-1:]})",
+        )
+
+        # Anti-bot con bandera del bot: solo omite en la campana, sin cajon.
+        bot_anti = SimpleNamespace(
+            cuenta_suspendida=True,
+            ultimo_error=(
+                "X pidió verificación anti-bot (Cloudflare); just a moment"
+            ),
+        )
+        resultado_anti = motor._procesar_suspension_cuenta(
+            _CuentaFake("sosp_anti"), bot_anti, ""
+        )
+        check(
+            "anti-bot con cuenta_suspendida: NO desactiva ni escribe en el cajon",
+            resultado_anti is False
+            and len(llamadas) == 4
+            and motor._sesion_caida("sosp_anti"),
+            f"(resultado={resultado_anti}, llamadas={llamadas[-1:]})",
         )
 
 

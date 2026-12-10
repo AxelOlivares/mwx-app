@@ -371,7 +371,7 @@ def run(check) -> None:
             )
             cuenta_login = cuerpo.get("cuentas", [{}])[0]
             check(
-                "login: cuenta con los 13 campos del contrato",
+                "login: cuenta con los 17 campos del contrato",
                 set(cuenta_login)
                 == {
                     "usuario",
@@ -387,6 +387,10 @@ def run(check) -> None:
                     "auth_token",
                     "cookies_json",
                     "user_agent",
+                    "activa",
+                    "status",
+                    "pausada_activacion",
+                    "verificacion_pendiente",
                 },
             )
             check(

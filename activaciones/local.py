@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """Campana LOCAL secuencial (Chrome visible en la computadora del dueño).
 
-Objetivo: una campana en la computadora del dueño con las cuentas Tier 1 con
-sesion (SIN tope de cuentas por defecto: ``LOCAL_MAX_CUENTAS=0``) que alterna
-POSTS CON IMAGEN (rol ``hashtags``) y RETWEETS CON CITA (rol ``cita``) del
-tweet ancla. Usa UN solo Chrome visible, cambia de cuenta en caliente con las
-cookies guardadas y reparte las acciones dentro de una ventana (default 1
-hora) con un tope diario de acciones exitosas por cuenta.
+Objetivo: una campana en la computadora del dueño con TODAS las cuentas con
+sesion que su tier permita (Tier 1/sin tier: posts y citas; Tier 2: citas;
+Tier 3: RT simple), SIN tope de cuentas por defecto
+(``LOCAL_MAX_CUENTAS=0``), alternando POSTS CON IMAGEN (rol ``hashtags``) y
+RETWEETS CON CITA (rol ``cita``) del tweet ancla. Usa UN solo Chrome visible,
+cambia de cuenta en caliente con las cookies guardadas y reparte las acciones
+dentro de una ventana (default 1 hora) con un tope diario de acciones
+exitosas por cuenta.
 
 Proxy opcional (``usar_proxy=True``): pre-vuelo que asigna/persiste UN proxy
 sticky VALIDO por cuenta (reutiliza el de la BD si sigue alcanzando x.com) y
@@ -36,14 +38,17 @@ API PUBLICA (firmas congeladas; kwargs nuevos siempre al final):
     cerrar_navegadores_locales() -> int
 
 Reglas:
-  * Solo cuentas ``plataforma == "twitter"``, activas, Tier 1 y con sesion
+  * Solo cuentas ``plataforma == "twitter"``, activas y con sesion
     (auth_token / cookies_json / cookies_path existente). Las pausadas se
     omiten salvo ``permitir_pausadas=True`` y las pendientes del cajon de
     verificacion humana SIEMPRE quedan fuera (``omitidas_verificacion``).
+  * Elegibilidad por tier (roles locales): Tier 1, tier vacio o desconocido
+    hacen ``hashtags`` (post, con imagen opcional) y ``cita`` (quote-RT del
+    ancla); Tier 2 solo ``cita`` (sin URLs no tiene rol); Tier 3 solo ``rt``
+    (RT simple, sin texto; sin URLs no tiene rol). Las cuentas sin rol
+    permitido se reportan en ``omitidas_tier``.
   * ``LOCAL_MAX_CUENTAS=0`` (default) NO recorta cuentas; un valor ``> 0``
     aplica el tope. El limite diario de 49 acciones por cuenta SE CONSERVA.
-  * Roles permitidos: ``hashtags`` (post, con imagen opcional) y ``cita``
-    (quote-RT del ancla). Nada de RT simple ni likes.
   * Todo texto final pasa por ``garantizar_texto_hashtag(..., limite=100)``.
   * Las acciones se intercalan ROUND-ROBIN entre cuentas y el orden de las
     cuentas se baraja en CADA ciclo/ronda (no un orden fijo por campana).
@@ -59,7 +64,7 @@ import re
 import threading
 import time
 import types
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 from loguru import logger
@@ -345,6 +350,125 @@ def _normalizar_perfil(valor) -> str:
         return ""
 
 
+_ROLES_LOCAL_VALIDOS = ("hashtags", "cita", "comentario", "rt", "like")
+
+_ALIAS_ROL_LOCAL = {
+    "post": "hashtags",
+    "posts": "hashtags",
+    "publicacion": "hashtags",
+    "publicaciones": "hashtags",
+    "mantenimiento": "hashtags",
+    "hilo": "hashtags",
+    "hilos": "hashtags",
+    "quote": "cita",
+    "citas": "cita",
+    "quote_rt": "cita",
+    "comentario": "comentario",
+    "comentarios": "comentario",
+    "comment": "comentario",
+    "comments": "comentario",
+    "reply": "comentario",
+    "respuesta": "comentario",
+    "respuestas": "comentario",
+    "repost": "rt",
+    "retweet": "rt",
+    "retweets": "rt",
+    "rt_simple": "rt",
+    "like": "like",
+    "likes": "like",
+    "me_gusta": "like",
+    "favorito": "like",
+}
+
+
+def _normalizar_rol_local(rol) -> str:
+    """Normaliza el rol local (acepta alias: post, reply, retweet, likes...)."""
+    texto = str(rol or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if texto in _ROLES_LOCAL_VALIDOS:
+        return texto
+    return _ALIAS_ROL_LOCAL.get(texto, "")
+
+
+def _normalizar_conteo_por_rol(conteo) -> dict:
+    """Conteo por rol local: ``{"cita": 2, "comentario": 1, ...}``.
+
+    Acepta alias y valores de texto; descarta roles invalidos y cantidades <=0.
+    Nunca lanza (un conteo ilegible devuelve ``{}``).
+    """
+    if not isinstance(conteo, dict):
+        return {}
+    salida = {}
+    for rol, cantidad in conteo.items():
+        clave = _normalizar_rol_local(rol)
+        if not clave:
+            continue
+        try:
+            valor = int(cantidad)
+        except (TypeError, ValueError):
+            continue
+        if valor > 0:
+            salida[clave] = salida.get(clave, 0) + valor
+    return salida
+
+
+def _normalizar_secciones_local(secciones):
+    """Lista de secciones CI/IP/LIB/JUS a usar, o ``None`` = sin filtro."""
+    if secciones is None:
+        return None
+    if isinstance(secciones, str):
+        crudos = re.split(r"[\s,;|]+", secciones)
+    else:
+        try:
+            crudos = list(secciones)
+        except TypeError:
+            crudos = [secciones]
+    try:
+        from core.secciones import normalizar_seccion
+    except Exception:
+        return None
+    salida = []
+    for crudo in crudos:
+        clave = normalizar_seccion(crudo)
+        if clave and clave not in salida:
+            salida.append(clave)
+    return salida or None
+
+
+def _roles_para_cuenta_seccion(cuenta, roles) -> list:
+    """Roles permitidos por tier en el modo POR SECCION (sin exigir Tier 1).
+
+    A diferencia de `_roles_para_cuenta` (comportamiento historico de la
+    campana local: Tier 2 solo cita y Tier 3 solo RT), aqui se usan las reglas
+    de `core/tiers.py` para que una seccion completa participe:
+
+    * Tier 1, tier vacio o desconocido -> todos los roles ofrecidos.
+    * Tier 2 -> todo menos publicar posts originales (``hashtags``).
+    * Tier 3 -> solo ``rt`` y ``like`` (nunca cita/comentario/posts).
+
+    Nunca lanza: si `roles` viene vacio devuelve ``[]``.
+    """
+    try:
+        ofrecidos = [
+            _normalizar_rol_local(rol)
+            for rol in (roles or [])
+            if str(rol or "").strip()
+        ]
+    except Exception:
+        ofrecidos = []
+    ofrecidos = [rol for rol in dict.fromkeys(ofrecidos) if rol]
+    if not ofrecidos:
+        return []
+    tier = _normalizar_tier(cuenta.get("tier_calidad"))
+    permitidos = []
+    for rol in ofrecidos:
+        if tier == "tier3" and rol not in ("rt", "like"):
+            continue
+        if tier == "tier2" and rol == "hashtags":
+            continue
+        permitidos.append(rol)
+    return permitidos
+
+
 def _cookies_json_con_contenido(cookies_json) -> bool:
     try:
         if cookies_json is None:
@@ -466,11 +590,58 @@ def _leer_cuentas(usuarios=None) -> tuple:
     return orden, no_encontradas, ""
 
 
-def _seleccionar_cuentas(cuentas, usuarios, permitir_pausadas, max_cuentas) -> dict:
-    """Filtra Tier 1 + sesion + pausa, respeta `usuarios` y aplica el tope.
+def _roles_para_cuenta(cuenta, roles) -> list:
+    """Roles que la cuenta puede ejecutar en el modo local segun su tier.
+
+    Tabla (coincide con `core/tiers.py` para los roles locales):
+
+    * Tier 1, tier vacio o desconocido -> todos los roles ofrecidos.
+    * Tier 2 -> solo ``"cita"`` (si esta en `roles`); sin URLs queda sin rol.
+    * Tier 3 -> solo ``"rt"`` (si hay URLs, es decir ``"cita"`` en `roles`);
+      sin URLs queda sin rol.
+
+    Nunca lanza: si `roles` viene vacio o ilegible devuelve ``[]``."""
+    try:
+        ofrecidos = [
+            str(rol) for rol in (roles or []) if str(rol or "").strip()
+        ]
+    except Exception:
+        ofrecidos = []
+    if not ofrecidos:
+        return []
+    try:
+        tier = _normalizar_tier(cuenta.get("tier_calidad"))
+    except Exception:
+        tier = ""
+    if tier == "tier3":
+        # RT simple: necesita URLs (el modo local las ofrece como "cita").
+        return ["rt"] if ("rt" in ofrecidos or "cita" in ofrecidos) else []
+    if tier == "tier2":
+        # Tier 2: puede citar/RT pero NO publicar posts originales.
+        return ["cita"] if "cita" in ofrecidos else []
+    return list(ofrecidos)
+
+
+def _seleccionar_cuentas(
+    cuentas, usuarios, permitir_pausadas, max_cuentas, roles=None,
+    secciones=None,
+) -> dict:
+    """Filtra sesion/pausa/verificacion, respeta `usuarios` y aplica el tope.
+
+    Comportamiento HISTORICO con ``roles=None`` y ``secciones=None``: solo
+    Tier 1 (asi lo esperan los tests y los flujos viejos). Con una lista de
+    roles se aplica la elegibilidad por tier de `_roles_para_cuenta`: Tier
+    1/sin tier entran con esos roles, Tier 2 solo con "cita" (URLs) y Tier 3
+    solo con "rt" (URLs).
+
+    MODO POR SECCION (``secciones`` con al menos una clave CI/IP/LIB/JUS):
+    deja de exigir Tier 1 y usa `_roles_para_cuenta_seccion` (Tier 2 puede
+    cita/comentario/rt/like; Tier 3 solo rt/like; sin tier todo). Las cuentas
+    de otras secciones quedan en ``omitidas_seccion``.
 
     Contrato del tope: ``max_cuentas <= 0`` = SIN TOPE (no recorta y
     ``recortadas`` queda 0); solo un valor ``> 0`` recorta la seleccion.
+    Devuelve ademas ``roles_por_usuario`` (`{usuario: [roles permitidos]}`).
     """
     solicitados = _normalizar_usuarios(usuarios)
     orden = list(cuentas or [])
@@ -482,13 +653,41 @@ def _seleccionar_cuentas(cuentas, usuarios, permitir_pausadas, max_cuentas) -> d
             if usuario.lower() in indice
         ]
 
+    secciones_norm = _normalizar_secciones_local(secciones)
+    modo_seccion = secciones_norm is not None
+    if modo_seccion:
+        try:
+            from core.secciones import normalizar_seccion
+        except Exception:
+            normalizar_seccion = lambda valor: str(valor or "").strip().upper()
+
+    modo_historico = roles is None and not modo_seccion
     seleccion, omitidas_tier, omitidas_sin_sesion, omitidas_pausadas = [], [], [], []
     omitidas_verificacion = []
+    omitidas_seccion = []
+    roles_por_usuario: dict = {}
     for cuenta in orden:
         usuario = str(cuenta.get("usuario") or "").strip()
         if not usuario:
             continue
-        if _normalizar_tier(cuenta.get("tier_calidad")) != "tier1":
+        if modo_seccion:
+            seccion_cuenta = normalizar_seccion(cuenta.get("seccion"))
+            if seccion_cuenta not in secciones_norm:
+                omitidas_seccion.append(usuario)
+                continue
+        if modo_historico:
+            permitidos = (
+                ["hashtags", "cita"]
+                if _normalizar_tier(cuenta.get("tier_calidad")) == "tier1"
+                else []
+            )
+        elif modo_seccion:
+            permitidos = _roles_para_cuenta_seccion(
+                cuenta, roles or ["hashtags", "cita"]
+            )
+        else:
+            permitidos = _roles_para_cuenta(cuenta, roles)
+        if not permitidos:
             omitidas_tier.append(usuario)
             continue
         if not _tiene_sesion(cuenta):
@@ -503,6 +702,7 @@ def _seleccionar_cuentas(cuentas, usuarios, permitir_pausadas, max_cuentas) -> d
             omitidas_pausadas.append(usuario)
             continue
         seleccion.append(cuenta)
+        roles_por_usuario[usuario] = list(permitidos)
 
     recortadas_usuarios = []
     try:
@@ -514,15 +714,19 @@ def _seleccionar_cuentas(cuentas, usuarios, permitir_pausadas, max_cuentas) -> d
             str(cuenta.get("usuario") or "") for cuenta in seleccion[tope:]
         ]
         seleccion = seleccion[:tope]
+        for usuario in recortadas_usuarios:
+            roles_por_usuario.pop(usuario, None)
 
     return {
         "selected": seleccion,
         "omitidas_tier": omitidas_tier,
+        "omitidas_seccion": omitidas_seccion,
         "omitidas_sin_sesion": omitidas_sin_sesion,
         "omitidas_pausadas": omitidas_pausadas,
         "omitidas_verificacion": omitidas_verificacion,
         "recortadas": len(recortadas_usuarios),
         "recortadas_usuarios": recortadas_usuarios,
+        "roles_por_usuario": roles_por_usuario,
     }
 
 
@@ -541,17 +745,43 @@ def _contar_usados(usuarios) -> dict:
         return {}
 
 
-def _construir_plan(selected, roles, acciones_por_cuenta, usados, limite, urls) -> dict:
+def _construir_plan(
+    selected, roles, acciones_por_cuenta, usados, limite, urls,
+    roles_por_usuario=None, conteo_por_rol=None,
+) -> dict:
     """Construye el plan round-robin y aplica la cuota diaria por cuenta.
+
+    `roles_por_usuario` (nuevo, al final) permite que CADA cuenta use solo los
+    roles que su tier permite: Tier 1/sin tier todos, Tier 2 solo "cita" y
+    Tier 3 solo "rt" (RT simple, sin texto, con una URL al azar). Si una
+    cuenta no tiene ningun rol permitido no recibe acciones. Sin el mapa se
+    usa `_roles_para_cuenta` con los `roles` generales.
+
+    `conteo_por_rol` (nuevo, AL FINAL; ``{"cita": 2, "comentario": 1, ...}``)
+    construye un plan con ESAS cantidades por cuenta (modo por seccion). Cada
+    cuenta recibe solo los roles que su tier permite y el total se recorta a
+    `acciones_por_cuenta` (tope diario de X). Los roles se INTERCALAN para no
+    publicar una rafaga del mismo tipo.
 
     En CADA ronda se baraja el orden de las cuentas que aun tienen accion en
     esa ronda (no se fija un orden unico para toda la campana): el conjunto de
     cuentas por ronda es el mismo, pero el orden varia. La alternancia de roles
-    de cada cuenta (hashtags/cita) NO cambia.
+    de cada cuenta (hashtags/cita/rt) NO cambia.
     """
     plan_por_cuenta, cupos, omitidas_cuota = {}, {}, []
+    mapa_roles = roles_por_usuario if isinstance(roles_por_usuario, dict) else {}
+    conteo = _normalizar_conteo_por_rol(conteo_por_rol)
     for cuenta in selected:
         usuario = str(cuenta.get("usuario") or "")
+        roles_cuenta = mapa_roles.get(usuario)
+        if not roles_cuenta:
+            roles_cuenta = _roles_para_cuenta(cuenta, roles)
+        try:
+            roles_cuenta = [
+                str(rol) for rol in (roles_cuenta or []) if str(rol or "").strip()
+            ]
+        except Exception:
+            roles_cuenta = []
         usado = int((usados or {}).get(usuario, 0) or 0)
         restante = None
         if int(limite) > 0:
@@ -561,17 +791,40 @@ def _construir_plan(selected, roles, acciones_por_cuenta, usados, limite, urls) 
             omitidas_cuota.append(usuario)
             plan_por_cuenta[usuario] = []
             continue
+        if not roles_cuenta:
+            plan_por_cuenta[usuario] = []
+            continue
         cantidad = int(acciones_por_cuenta)
         if restante is not None:
             cantidad = min(cantidad, restante)
+        secuencia = []
+        if conteo:
+            # Plan por cantidades: se respeta SOLO lo que el tier permite y se
+            # intercalan los roles (cita, comentario, rt, like, hashtags...).
+            cubetas = [
+                [rol] * min(int(veces), max(0, cantidad))
+                for rol, veces in conteo.items()
+                if rol in roles_cuenta and int(veces) > 0
+            ]
+            while any(cubetas):
+                for cubeta in cubetas:
+                    if cubeta:
+                        secuencia.append(cubeta.pop(0))
+            secuencia = secuencia[:cantidad]
+        else:
+            for indice in range(max(0, cantidad)):
+                secuencia.append(roles_cuenta[indice % len(roles_cuenta)])
         acciones = []
-        for indice in range(max(0, cantidad)):
-            rol = roles[indice % len(roles)]
+        for rol in secuencia:
             accion = {
                 "usuario": usuario,
                 "cuenta": cuenta,
                 "rol": rol,
-                "url": random.choice(urls) if rol == "cita" and urls else "",
+                "url": (
+                    random.choice(urls)
+                    if rol in ("cita", "rt", "comentario", "like") and urls
+                    else ""
+                ),
                 "texto": "",
                 "imagen": None,
             }
@@ -987,6 +1240,238 @@ def _generar_citas(plan, texto_base, narrativa, hashtags) -> None:
 
 
 
+_FALLBACK_COMENTARIOS = (
+    "Totalmente de acuerdo con lo que planteas.",
+    "Es un tema que vale la pena discutir con calma.",
+    "Buen punto, hace falta hablarlo más.",
+    "Así lo veo yo también.",
+    "Ojalá se siga hablando de esto.",
+    "Coincido en lo importante que es.",
+    "Hay que poner atención a esto.",
+    "Gracias por compartirlo.",
+)
+
+
+def _limpiar_comentario_local(texto) -> str:
+    """Comentario spam-safe (sin #, links ni @) y sin espacios raros."""
+    limpio = str(texto or "").strip()
+    try:
+        from ia.generador_contenido import limpiar_comentario_spam
+
+        limpio = str(limpiar_comentario_spam(limpio) or "").strip()
+    except Exception:
+        pass
+    return " ".join(limpio.split())
+
+
+def _textos_ancla_comentarios(urls) -> dict:
+    """Texto real de cada tweet ancla (una descarga por URL, en paralelo).
+
+    Usa `plataformas.twitter.api_http.obtener_texto_tweet` (cache en memoria,
+    timeout 8s, nunca lanza). Sirve para que CADA comentario reaccione al tweet
+    que le toco y no salga un texto generico. Devuelve `{url: texto}`.
+    """
+    unicas = []
+    for url in urls or []:
+        limpia = str(url or "").strip()
+        if limpia and limpia not in unicas:
+            unicas.append(limpia)
+    if not unicas:
+        return {}
+    try:
+        from plataformas.twitter.api_http import obtener_texto_tweet
+    except Exception as e:
+        logger.debug(f"Campana local: sin obtener_texto_tweet: {e}")
+        return {}
+    anclas: dict = {}
+    try:
+        with ThreadPoolExecutor(max_workers=min(8, len(unicas))) as pool:
+            futuros = {
+                pool.submit(obtener_texto_tweet, url): url for url in unicas
+            }
+            for futuro in as_completed(futuros):
+                url = futuros[futuro]
+                try:
+                    anclas[url] = str(futuro.result() or "").strip()
+                except Exception:
+                    anclas[url] = ""
+    except Exception as e:
+        logger.debug(f"Campana local: fallo leyendo anclas: {e}")
+        for url in unicas:
+            anclas.setdefault(url, "")
+    return anclas
+
+
+def _generar_comentarios(plan, contexto, narrativa, max_comentarios) -> None:
+    """Asigna un COMENTARIO distinto a cada accion con rol ``comentario``.
+
+    Usa `ia.generador_contenido.generar_textos_comentario` (respeta el
+    registro/perfil de cada cuenta y es spam-safe) CON el texto REAL del tweet
+    ancla que le toco a cada accion (asi el comentario reacciona a ESA
+    publicacion y no sale generico). Si la IA falla, rellena con variaciones
+    locales unicas. Nunca lanza y NUNCA deja un texto vacio ni repetido.
+    """
+    if max_comentarios <= 0:
+        return
+    por_usuario: dict = {}
+    cuentas: dict = {}
+    for accion in plan:
+        if accion.get("rol") != "comentario":
+            continue
+        usuario = str(accion.get("usuario") or "")
+        if not usuario:
+            continue
+        por_usuario.setdefault(usuario, []).append(accion)
+        if usuario not in cuentas:
+            cuentas[usuario] = accion.get("cuenta") or {}
+    if not por_usuario:
+        return
+
+    # Agrupa por URL ancla: una llamada de IA por ancla (con su texto real).
+    por_ancla: dict = {}
+    for usuario, acciones in por_usuario.items():
+        for accion in acciones:
+            ancla = str(accion.get("url") or "").strip()
+            por_ancla.setdefault(ancla, []).append((usuario, accion))
+    anclas_texto = _textos_ancla_comentarios(list(por_ancla))
+
+    def _generar_grupo(ancla, pares):
+        """Textos de un ancla: `{id(accion): texto}` (nunca lanza)."""
+        usuarios_grupo = []
+        cantidad_grupo: dict = {}
+        for usuario, _accion in pares:
+            cantidad_grupo[usuario] = cantidad_grupo.get(usuario, 0) + 1
+            if usuario not in usuarios_grupo:
+                usuarios_grupo.append(usuario)
+        info = []
+        for usuario in usuarios_grupo:
+            cuenta = cuentas.get(usuario) or {}
+            info.append(
+                {
+                    "usuario": usuario,
+                    "registro": _normalizar_registro(cuenta.get("tipo_cuenta")),
+                    "personalidad": cuenta.get("personalidad") or "",
+                    "seccion": cuenta.get("seccion") or "",
+                    "nombre": (
+                        cuenta.get("nombre_mostrado")
+                        or usuario
+                        or ""
+                    ),
+                    "perfil": _normalizar_perfil(
+                        cuenta.get("perfil_personalidad")
+                    ),
+                }
+            )
+        maximo_grupo = min(
+            max(cantidad_grupo.values(), default=1),
+            _MAX_POSTS_IA_LOCAL,
+        )
+        crudos = []
+        try:
+            from ia.generador_contenido import generar_textos_comentario
+
+            try:
+                crudos = generar_textos_comentario(
+                    info,
+                    n_por_cuenta=maximo_grupo,
+                    narrativa=narrativa,
+                    tweet_ancla_texto=str(anclas_texto.get(ancla) or ""),
+                )
+            except TypeError:
+                # Backend viejo sin `tweet_ancla_texto`.
+                crudos = generar_textos_comentario(
+                    info,
+                    n_por_cuenta=maximo_grupo,
+                    narrativa=narrativa,
+                )
+            if not isinstance(crudos, list):
+                crudos = []
+        except Exception as e:
+            logger.warning(
+                f"Campana local: IA de comentarios fallo (ancla {ancla[:40]}): {e}"
+            )
+            crudos = []
+
+        indice_por_usuario: dict = {}
+        salida = {}
+        for usuario, accion in pares:
+            posicion = indice_por_usuario.get(usuario, 0)
+            textos = crudos[usuarios_grupo.index(usuario)] if (
+                usuarios_grupo.index(usuario) < len(crudos)
+            ) else []
+            if isinstance(textos, str):
+                textos = [textos]
+            texto = ""
+            if posicion < len(list(textos)):
+                texto = _limpiar_comentario_local(list(textos)[posicion])
+            salida[id(accion)] = texto
+            indice_por_usuario[usuario] = posicion + 1
+        return salida
+
+    textos_por_accion: dict = {}
+    try:
+        with ThreadPoolExecutor(max_workers=min(4, len(por_ancla))) as pool:
+            futuros = {
+                pool.submit(_generar_grupo, ancla, pares): ancla
+                for ancla, pares in por_ancla.items()
+            }
+            for futuro in as_completed(futuros):
+                try:
+                    textos_por_accion.update(futuro.result() or {})
+                except Exception as e:
+                    logger.warning(
+                        f"Campana local: grupo de comentarios fallo: {e}"
+                    )
+    except Exception as e:
+        logger.warning(f"Campana local: generacion de comentarios fallo: {e}")
+
+    vistos: set = set()
+    orden = list(por_usuario)
+    for usuario in orden:
+        acciones = por_usuario.get(usuario) or []
+        for accion in acciones:
+            texto = _limpiar_comentario_local(
+                textos_por_accion.get(id(accion), "")
+            )
+            if not texto or texto in vistos:
+                cuenta = cuentas.get(usuario) or {}
+                base = contexto or random.choice(_FALLBACK_COMENTARIOS)
+                for intento in range(3):
+                    try:
+                        from activaciones.variaciones import (
+                            generar_pool_variaciones_diversas,
+                        )
+
+                        alternos = generar_pool_variaciones_diversas(
+                            base,
+                            1,
+                            registro=_normalizar_registro(
+                                cuenta.get("tipo_cuenta")
+                            ),
+                            perfil=_normalizar_perfil(
+                                cuenta.get("perfil_personalidad")
+                            ),
+                            hashtags=[],
+                            evitar=list(vistos),
+                            limite=200,
+                            semilla=len(vistos) + intento + 1,
+                        )
+                        if alternos:
+                            texto = _limpiar_comentario_local(alternos[0])
+                    except Exception:
+                        texto = ""
+                    if texto and texto not in vistos:
+                        break
+            if not texto or texto in vistos:
+                candidatas = [
+                    item for item in _FALLBACK_COMENTARIOS if item not in vistos
+                ]
+                texto = random.choice(candidatas or list(_FALLBACK_COMENTARIOS))
+            vistos.add(texto)
+            accion["texto"] = texto
+
+
+
 def _resumen_inicial(limite_dia, acciones_por_cuenta, duracion_min,
                      imagenes_disponibles, probabilidad_imagen) -> dict:
     ahora = datetime.now()
@@ -1013,6 +1498,11 @@ def _resumen_inicial(limite_dia, acciones_por_cuenta, duracion_min,
         "cuentas_total": 0,
         "cuentas_seleccionadas": 0,
         "cuentas_usadas": 0,
+        "cuentas_tier1": 0,
+        "cuentas_tier2": 0,
+        "cuentas_tier3": 0,
+        "cuentas_sin_tier": 0,
+        "roles_por_tier": {},
         "limite_dia": int(limite_dia),
         "acciones_por_cuenta": int(acciones_por_cuenta),
         "duracion_min": int(duracion_min),
@@ -1031,6 +1521,7 @@ def _resumen_inicial(limite_dia, acciones_por_cuenta, duracion_min,
         "omitidas_por_tiempo": 0,
         "omitidas_usuarios": {
             "tier": [],
+            "seccion": [],
             "sin_sesion": [],
             "pausadas": [],
             "verificacion": [],
@@ -1091,6 +1582,27 @@ def _url_publicacion(url, ancla: str = "") -> str:
         return ""
 
 
+def _descartar_url_ancla(url, urls_lista) -> str:
+    """Devuelve '' si `url` es una de las URLs ancla de la campana.
+
+    Evita que Reportes muestre el tweet ancla como si fuera el link de la
+    cita/comentario cuando X no devuelve el id de la respuesta.
+    """
+    limpia = _url_publicacion(url)
+    if not limpia:
+        return ""
+    try:
+        for ancla in urls_lista or []:
+            ancla_limpia = (
+                str(ancla or "").strip().split("?")[0].split("#")[0].rstrip("/")
+            )
+            if ancla_limpia and limpia == ancla_limpia:
+                return ""
+    except Exception:
+        pass
+    return limpia
+
+
 def _tipo_registro(rol: str) -> str:
     try:
         funcion = globals().get("tipo_registro_rol")
@@ -1100,7 +1612,15 @@ def _tipo_registro(rol: str) -> str:
             funcion = registro.tipo_registro_rol
         return funcion(rol)
     except Exception:
-        return "post" if rol == "hashtags" else "cita"
+        if rol == "hashtags":
+            return "post"
+        if rol == "rt":
+            return "rt"
+        if rol == "comentario":
+            return "comentario"
+        if rol == "like":
+            return "like"
+        return "cita"
 
 
 def _registrar_accion(usuario, tipo, estado, url, detalle) -> None:
@@ -1450,6 +1970,7 @@ _SENALES_BLOQUEO_CUENTA = (
     "actividad inusual",
     "confirma tu identidad",
     "verifica tu identidad",
+    "cuenta sin botones de interaccion",
 )
 
 _SENALES_SESION_INVALIDA = (
@@ -1473,6 +1994,11 @@ _SENALES_SESION_INVALIDA = (
 
 _REFRESH_SESION_INVALIDA = ("login", "anti_bot", "driver")
 
+# Un fallo del compositor de X incluye `login=False` en su diagnostico: el
+# substring "login" NO es evidencia de sesion caida. Solo cuenta `login=True`/
+# `login=1`/`login=si` (texto ya normalizado: minusculas y sin tildes).
+_RE_LOGIN_VERDADERO = re.compile(r"\blogin\s*=\s*(?:true|1|si)\b")
+
 
 def _normalizar_detalle(detalle) -> str:
     try:
@@ -1495,15 +2021,40 @@ def _normalizar_detalle(detalle) -> str:
         return ""
 
 
+def _compositor_pide_login(texto: str) -> bool:
+    """True si un fallo del compositor trae evidencia EXPLICITA de login.
+
+    `texto` debe venir normalizado (minusculas, sin tildes). Nunca lanza.
+    """
+    try:
+        if _RE_LOGIN_VERDADERO.search(texto):
+            return True
+        pistas = (
+            "se pidio login",
+            "muro de login",
+            "i/flow/login",
+            "i/jf/onboarding",
+            "onboarding",
+            "introduce tu numero de telefono",
+            "add phone number",
+        )
+        return any(pista in texto for pista in pistas)
+    except Exception:
+        return False
+
+
 def _error_sesion_invalida(detalle) -> bool:
     """True si el detalle indica login/onboarding/anti-bot (nunca lanza)."""
     texto = _normalizar_detalle(detalle)
     if not texto:
         return False
     if "compositor de x no cargo" in texto:
-        return any(
-            senal in texto for senal in ("login", "onboarding", "sesion")
-        )
+        # El compositor reporta `login=False` en fallos TRANSITORIOS (el
+        # editor no aparecio): solo es sesion caida si hay evidencia explicita.
+        # Si no la hay, se sigue revisando el resto de senales reales
+        # (sesion expirada, anti-bot, bloqueo) por si vienen en el diagnostico.
+        if _compositor_pide_login(texto):
+            return True
     for senal in _SENALES_SESION_INVALIDA:
         normalizada = _normalizar_detalle(senal)
         if normalizada and normalizada in texto:
@@ -1561,7 +2112,10 @@ def _motivo_verificacion(detalle, bot=None) -> str:
 
     Revisa el detalle del fallo y, si viene vacio, `bot.ultimo_error` /
     `bot.ultimo_refresh`. Un fallo SOLO de driver/red transitoria devuelve ""
-    (no se manda la cuenta al cajon). Nunca lanza.
+    (no se manda la cuenta al cajon). Un reto anti-bot/Cloudflare tambien
+    devuelve "": la cuenta se omite SOLO en esa campana (decision del dueno),
+    porque el reto suele ser transitorio/de proxy; el cajon queda para los
+    bloqueos REALES de X y la sesion realmente caida. Nunca lanza.
     """
     try:
         texto = str(detalle or "").strip()
@@ -1572,18 +2126,21 @@ def _motivo_verificacion(detalle, bot=None) -> str:
             texto = str(getattr(bot, "ultimo_error", "") or "").strip()
         except Exception:
             texto = ""
-    if texto and (
-        _error_sesion_invalida(texto)
-        or _error_anti_bot(texto)
-        or _error_bloqueo_cuenta(texto)
-    ):
+    # El bloqueo REAL de X manda: "pass a challenge" tambien coincide con la
+    # senal generica de anti-bot y debe seguir yendo al cajon.
+    if texto and _error_bloqueo_cuenta(texto):
+        return texto
+    if texto and _error_sesion_invalida(texto):
+        if _error_anti_bot(texto):
+            return ""
         return texto
     try:
         estado = str(getattr(bot, "ultimo_refresh", "") or "").strip().lower()
     except Exception:
         estado = ""
     # "driver" a proposito NO cuenta: es un fallo transitorio de navegador.
-    if estado in ("login", "anti_bot"):
+    # "anti_bot" tampoco: no se escribe en la BD por un reto de Cloudflare.
+    if estado == "login":
         return f"refresh={estado}: {texto}" if texto else f"refresh={estado}"
     return ""
 
@@ -1702,11 +2259,12 @@ def _elegir_imagen(imagenes, probabilidad) -> str:
 def _ejecutar_accion_local(bot, accion, usuario, rol, urls_lista,
                            capturar_url, dar_like, imagenes_lista,
                            probabilidad):
-    """Ejecuta UNA accion (post con hashtag o cita) y devuelve `(ok, url, detalle)`.
+    """Ejecuta UNA accion (post con hashtag, cita o RT simple).
 
-    Extraido del bucle de `ejecutar_campana_local` SIN cambiar el
-    comportamiento: lo reusa el modo asistido de Cloudflare para reintentar la
-    misma accion una vez. Nunca lanza.
+    Devuelve `(ok, url, detalle)`. Extraido del bucle de
+    `ejecutar_campana_local` SIN cambiar el comportamiento historico: lo reusa
+    el modo asistido de Cloudflare para reintentar la misma accion una vez.
+    Nunca lanza.
     """
     texto = accion.get("texto") or ""
     url_publicada = ""
@@ -1742,6 +2300,71 @@ def _ejecutar_accion_local(bot, accion, usuario, rol, urls_lista,
             detalle = "ok" if ok else (
                 getattr(bot, "ultimo_error", "") or "sin exito"
             )
+        elif rol == "rt":
+            # RT simple (Tier 3): sin texto, con una URL al azar del ancla.
+            # Nunca genera link propio en Reportes.
+            ancla = accion.get("url") or (urls_lista[0] if urls_lista else "")
+            extra_perfil = _kwargs_perfil_rapido(
+                bot.solo_retwittear, capturar_url
+            )
+            try:
+                respuesta = bot.solo_retwittear(
+                    [ancla],
+                    usuario,
+                    mensaje_cita="",
+                    dar_like=dar_like,
+                    buscar_url=False,
+                    **extra_perfil,
+                )
+            except TypeError:
+                # Bot/fake viejo sin `buscar_url`/kwargs: firma historica.
+                respuesta = bot.solo_retwittear(
+                    [ancla],
+                    usuario,
+                    mensaje_cita="",
+                    dar_like=dar_like,
+                )
+            if not isinstance(respuesta, dict):
+                respuesta = {}
+            ok = int(respuesta.get("exitos", 0) or 0) > 0
+            url_publicada = ""
+            detalle = "ok" if ok else (
+                getattr(bot, "ultimo_error", "") or "sin exito"
+            )
+        elif rol == "comentario":
+            # Respuesta al tweet ancla (reply). El texto viene de
+            # `_generar_comentarios` y es spam-safe (sin #/links/@).
+            ancla = accion.get("url") or (urls_lista[0] if urls_lista else "")
+            try:
+                respuesta = bot.responder_tweet(ancla, texto)
+            except TypeError:
+                respuesta = bot.responder_tweet(ancla, texto, None)
+            ok = bool(respuesta)
+            if isinstance(respuesta, str):
+                url_publicada = _url_publicacion(respuesta, ancla)
+            if ok and not url_publicada:
+                url_publicada = _url_publicacion(
+                    getattr(bot, "ultima_url_publicada", ""), ancla
+                )
+            url_publicada = _descartar_url_ancla(url_publicada, urls_lista)
+            detalle = "ok" if ok else (
+                getattr(bot, "ultimo_error", "") or "sin exito"
+            )
+        elif rol == "like":
+            # Like idempotente: si la cuenta ya tenia like NO lo quita.
+            ancla = accion.get("url") or (urls_lista[0] if urls_lista else "")
+            funcion = getattr(bot, "asegurar_like", None) or getattr(
+                bot, "like", None
+            )
+            if not callable(funcion):
+                ok = False
+                detalle = "el bot no expone asegurar_like/like"
+            else:
+                ok = bool(funcion(ancla))
+                detalle = "ok" if ok else (
+                    getattr(bot, "ultimo_error", "") or "sin exito"
+                )
+            url_publicada = ""
         else:
             ancla = accion.get("url") or (urls_lista[0] if urls_lista else "")
             extra_perfil = _kwargs_perfil_rapido(
@@ -1777,6 +2400,7 @@ def _ejecutar_accion_local(bot, accion, usuario, rol, urls_lista,
                 url_publicada = _url_publicacion(
                     getattr(bot, "ultima_url_publicada", ""), ancla
                 )
+            url_publicada = _descartar_url_ancla(url_publicada, urls_lista)
             detalle = "ok" if ok else (
                 getattr(bot, "ultimo_error", "") or "sin exito"
             )
@@ -1869,6 +2493,8 @@ def ejecutar_campana_local(
     sin_imagenes: bool | None = None,
     esperar_captcha_seg: int = 0,
     navegadores: int = 1,
+    secciones=None,
+    conteo_por_rol=None,
 ) -> dict:
     """Ejecuta la campana LOCAL secuencial (ver docstring del modulo).
 
@@ -1876,8 +2502,9 @@ def ejecutar_campana_local(
     con el resto del resumen en ceros.
 
     ``LOCAL_MAX_CUENTAS`` = 0 (default) significa SIN TOPE: entran todas las
-    cuentas Tier 1 con sesion. Solo un valor ``> 0`` recorta. El tope diario
-    de 49 acciones por cuenta de X SE CONSERVA.
+    cuentas con sesion que su tier permita (Tier 1/sin tier: posts y citas;
+    Tier 2: citas si hay URLs; Tier 3: RT simple si hay URLs). Solo un valor
+    ``> 0`` recorta. El tope diario de 49 acciones por cuenta de X SE CONSERVA.
 
     No se refresca la pagina en local (ni al entrar ni al cambiar de cuenta):
     maxima velocidad; si una sesion falla se omite la cuenta. `pausa_entre_
@@ -1906,11 +2533,22 @@ def ejecutar_campana_local(
       ENTERA en un solo navegador (nunca se parte entre dos); el plan se
       reparte por grupos con greedy y los workers arrancan escalonados.
       ``1`` = comportamiento historico EXACTO.
+    * ``secciones`` (None): modo POR SECCION para activar un grupo completo
+      (CI/IP/LIB/JUS) sin exigir Tier 1. Respeta el tier de cada cuenta:
+      Tier 2 hace cita/comentario/rt/like (no posts), Tier 3 solo rt/like.
+      ``None`` = comportamiento historico (Tier 1).
+    * ``conteo_por_rol`` (None): cantidades POR CUENTA, p. ej.
+      ``{"cita": 1, "comentario": 1}``. Sustituye a ``acciones_por_cuenta``
+      como reparto (el total se recorta al tope diario y a 49). Los roles se
+      intercalan para no publicar rafagas del mismo tipo. ``None`` = plan
+      alternado historico.
     """
     usar_proxy = bool(usar_proxy)
     captcha_seg = max(0, _a_int(esperar_captcha_seg, 0))
     navegadores_n = _clamp(_a_int(navegadores, 1), 1, 3)
     pais_proxies = str(proxies_pais or "mexico").strip() or "mexico"
+    secciones_norm = _normalizar_secciones_local(secciones)
+    conteo = _normalizar_conteo_por_rol(conteo_por_rol)
     t_inicio = time.monotonic()
 
     limite = limite_dia
@@ -1924,7 +2562,11 @@ def ejecutar_campana_local(
     # 0 (o negativo) = SIN TOPE: no se fuerza a 1. Solo `_seleccionar_cuentas`
     # recorta cuando `max_cuentas > 0`.
 
-    acciones = _clamp(_a_int(acciones_por_cuenta, 6), 1, 49)
+    acciones_base = _clamp(_a_int(acciones_por_cuenta, 6), 1, 49)
+    if conteo:
+        acciones = min(49, max(1, sum(int(valor) for valor in conteo.values())))
+    else:
+        acciones = acciones_base
     duracion_original = _a_int(duracion_min, 60)
     if duracion_original <= 0:
         duracion_efectiva = 0
@@ -1970,6 +2612,8 @@ def ejecutar_campana_local(
     resumen["sin_proxy"] = not usar_proxy
     resumen["esperar_captcha_seg"] = captcha_seg
     resumen["navegadores"] = navegadores_n
+    resumen["secciones"] = list(secciones_norm or [])
+    resumen["conteo_por_rol"] = dict(conteo)
 
     # Copia runtime de `_ENV_LOCAL` (el dict original queda intacto: los tests
     # lo leen). Sin proxy = valores historicos exactos.
@@ -1988,6 +2632,27 @@ def ejecutar_campana_local(
     else:
         env_campana["CHROME_SIN_IMAGENES"] = "1" if usar_proxy else "0"
 
+    if conteo and any(
+        rol in ("cita", "comentario", "rt", "like") for rol in conteo
+    ) and not urls_lista:
+        resumen["ok"] = False
+        resumen["error"] = (
+            "el plan por seccion pide citas/comentarios/RT/likes y no hay "
+            "URLs de tweet ancla: pega al menos una URL"
+        )
+        resumen["motivo"] = "sin URLs para el plan"
+        return resumen
+    if conteo.get("hashtags") and not (
+        hashtags_texto or contexto_texto or narrativa_texto
+    ):
+        resumen["ok"] = False
+        resumen["error"] = (
+            "el plan incluye posts (hashtags) pero no hay material: envia "
+            "hashtags, contexto o trasfondo"
+        )
+        resumen["motivo"] = "sin material para posts"
+        return resumen
+
     if not urls_lista and not (hashtags_texto or contexto_texto or narrativa_texto):
         resumen["ok"] = False
         resumen["error"] = (
@@ -1999,7 +2664,9 @@ def ejecutar_campana_local(
 
     tiene_urls = bool(urls_lista)
     tiene_posts = bool(hashtags_texto or contexto_texto or narrativa_texto)
-    if tiene_urls and tiene_posts:
+    if conteo:
+        roles = list(conteo)
+    elif tiene_urls and tiene_posts:
         roles = ["hashtags", "cita"]
     elif tiene_urls:
         roles = ["cita"]
@@ -2026,6 +2693,18 @@ def ejecutar_campana_local(
                         pass
 
                 cuentas, no_encontradas, error_lectura = _leer_cuentas(usuarios)
+                if secciones_norm:
+                    try:
+                        from core.secciones import normalizar_seccion as _norm_sec
+
+                        cuentas = [
+                            cuenta
+                            for cuenta in cuentas
+                            if _norm_sec(cuenta.get("seccion"))
+                            in secciones_norm
+                        ]
+                    except Exception:
+                        pass
                 resumen["cuentas_total"] = len(cuentas)
                 resumen["omitidas_usuarios"]["no_encontradas"] = list(no_encontradas or [])
                 if error_lectura:
@@ -2035,10 +2714,17 @@ def ejecutar_campana_local(
                     return resumen
 
                 seleccion = _seleccionar_cuentas(
-                    cuentas, usuarios, permitir_pausadas, max_cuentas
+                    cuentas, usuarios, permitir_pausadas, max_cuentas,
+                    roles=roles, secciones=secciones_norm,
                 )
                 selected = seleccion["selected"]
+                roles_por_usuario = dict(
+                    seleccion.get("roles_por_usuario") or {}
+                )
                 resumen["omitidas_tier"] = len(seleccion["omitidas_tier"])
+                resumen["omitidas_seccion"] = len(
+                    seleccion.get("omitidas_seccion") or []
+                )
                 resumen["omitidas_sin_sesion"] = len(seleccion["omitidas_sin_sesion"])
                 resumen["omitidas_pausadas"] = len(seleccion["omitidas_pausadas"])
                 verificacion_omitidas = list(
@@ -2047,6 +2733,9 @@ def ejecutar_campana_local(
                 resumen["omitidas_verificacion"] = len(verificacion_omitidas)
                 resumen["recortadas"] = seleccion["recortadas"]
                 resumen["omitidas_usuarios"]["tier"] = seleccion["omitidas_tier"]
+                resumen["omitidas_usuarios"]["seccion"] = list(
+                    seleccion.get("omitidas_seccion") or []
+                )
                 resumen["omitidas_usuarios"]["sin_sesion"] = seleccion["omitidas_sin_sesion"]
                 resumen["omitidas_usuarios"]["pausadas"] = seleccion["omitidas_pausadas"]
                 resumen["omitidas_usuarios"]["verificacion"] = verificacion_omitidas
@@ -2055,10 +2744,41 @@ def ejecutar_campana_local(
                 ]
                 resumen["cuentas_seleccionadas"] = len(selected)
 
+                # Desglose por tier de las cuentas que SI entran (diagnostico).
+                tiers_seleccionados = {
+                    "tier1": [], "tier2": [], "tier3": [], "sin_tier": [],
+                }
+                for cuenta in selected:
+                    usuario = str(cuenta.get("usuario") or "")
+                    tier = _normalizar_tier(cuenta.get("tier_calidad"))
+                    clave = tier if tier in tiers_seleccionados else "sin_tier"
+                    tiers_seleccionados[clave].append(usuario)
+                resumen["cuentas_tier1"] = len(tiers_seleccionados["tier1"])
+                resumen["cuentas_tier2"] = len(tiers_seleccionados["tier2"])
+                resumen["cuentas_tier3"] = len(tiers_seleccionados["tier3"])
+                resumen["cuentas_sin_tier"] = len(tiers_seleccionados["sin_tier"])
+                resumen["roles_por_tier"] = {
+                    clave: {
+                        "cuentas": len(usuarios_tier),
+                        "usuarios": list(usuarios_tier),
+                        "roles": sorted(
+                            {
+                                rol
+                                for usuario_tier in usuarios_tier
+                                for rol in (
+                                    roles_por_usuario.get(usuario_tier) or []
+                                )
+                            }
+                        ),
+                    }
+                    for clave, usuarios_tier in tiers_seleccionados.items()
+                }
+
                 if not selected:
                     resumen["ok"] = False
                     resumen["error"] = (
-                        "sin cuentas Tier 1 elegibles (tier/sesion/pausa)"
+                        "sin cuentas elegibles (tier/sesión/pausa/"
+                        "verificación)"
                     )
                     resumen["motivo"] = "sin cuentas elegibles"
                     return resumen
@@ -2088,12 +2808,19 @@ def ejecutar_campana_local(
 
                 usados = _contar_usados(resumen["cuentas"])
                 construido = _construir_plan(
-                    selected, roles, acciones, usados, limite, urls_lista
+                    selected, roles, acciones, usados, limite, urls_lista,
+                    roles_por_usuario=roles_por_usuario,
+                    conteo_por_rol=conteo or None,
                 )
                 plan = construido["plan"]
                 resumen["omitidas_por_cuota"] = len(construido["omitidas_cuota"])
                 resumen["omitidas_usuarios"]["cuota"] = construido["omitidas_cuota"]
                 resumen["planificadas"] = len(plan)
+                plan_por_rol: dict = {}
+                for accion in plan:
+                    rol_plan = str(accion.get("rol") or "")
+                    plan_por_rol[rol_plan] = plan_por_rol.get(rol_plan, 0) + 1
+                resumen["plan_por_rol"] = plan_por_rol
                 resumen["por_cuenta"] = {
                     str(cuenta.get("usuario") or ""): {
                         "planificadas": 0,
@@ -2260,18 +2987,40 @@ def ejecutar_campana_local(
                             )
 
                 max_posts = 0
+                max_comentarios = 0
                 for acciones_cuenta in construido["por_cuenta"].values():
                     max_posts = max(
                         max_posts,
                         sum(1 for accion in acciones_cuenta if accion["rol"] == "hashtags"),
                     )
+                    max_comentarios = max(
+                        max_comentarios,
+                        sum(
+                            1
+                            for accion in acciones_cuenta
+                            if accion["rol"] == "comentario"
+                        ),
+                    )
+                # Solo las cuentas con al menos un rol "hashtags" necesitan
+                # textos de post (Tier 2/3 no publican posts originales).
+                selected_con_posts = [
+                    cuenta
+                    for cuenta in selected
+                    if any(
+                        accion["rol"] == "hashtags"
+                        for accion in construido["por_cuenta"].get(
+                            str(cuenta.get("usuario") or ""), []
+                        )
+                    )
+                ]
                 posts_por_cuenta = {}
-                # Posts y citas son independientes: se generan EN PARALELO para
-                # que el primer post no espere dos llamadas de IA en serie.
-                with ThreadPoolExecutor(max_workers=2) as _gen_pool:
+                # Posts, citas y comentarios son independientes: se generan EN
+                # PARALELO para que el primer post no espere las llamadas de IA
+                # en serie.
+                with ThreadPoolExecutor(max_workers=3) as _gen_pool:
                     fut_posts = _gen_pool.submit(
                         _generar_posts,
-                        selected,
+                        selected_con_posts,
                         hashtags_texto,
                         contexto_texto,
                         narrativa_texto,
@@ -2283,6 +3032,13 @@ def ejecutar_campana_local(
                         texto_base_texto,
                         narrativa_texto,
                         hashtags_texto,
+                    )
+                    fut_comentarios = _gen_pool.submit(
+                        _generar_comentarios,
+                        plan,
+                        contexto_texto,
+                        narrativa_texto,
+                        max_comentarios,
                     )
                     try:
                         posts_por_cuenta = fut_posts.result()
@@ -2296,6 +3052,12 @@ def ejecutar_campana_local(
                     except Exception as e:
                         logger.warning(
                             f"Campana local: generacion de citas fallo: {e}"
+                        )
+                    try:
+                        fut_comentarios.result()
+                    except Exception as e:
+                        logger.warning(
+                            f"Campana local: generacion de comentarios fallo: {e}"
                         )
                 if not isinstance(posts_por_cuenta, dict):
                     posts_por_cuenta = {}

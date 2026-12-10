@@ -272,7 +272,7 @@ def _excel_exitos_bytes(filas: list[dict]) -> bytes:
 
 
 def render(usuario: dict):
-    cabecera("📊 REPORTES", "Estadísticas generales del sistema")
+    cabecera("Reportes", "Estadísticas generales del sistema")
     
     st.markdown("## Resumen General")
     

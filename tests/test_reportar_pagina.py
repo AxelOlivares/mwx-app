@@ -364,8 +364,8 @@ def run(check):
         ),
     )
     check(
-        "reportar: cabecera nueva 'REPORTAR POSTS O CUENTAS' + subtitulo",
-        "REPORTAR POSTS O CUENTAS" in fuente
+        "reportar: cabecera nueva 'Reportar posts o cuentas' + subtitulo",
+        "Reportar posts o cuentas" in fuente
         and "Reporta publicaciones o perfiles en X con tus cuentas" in fuente,
     )
     check(
@@ -656,7 +656,7 @@ def run(check):
         )
         check(
             "reportar: cabecera nueva y resumen de seleccion visibles (AppTest)",
-            "REPORTAR POSTS O CUENTAS" in textos
+            "Reportar posts o cuentas" in textos
             and "Seleccionadas:" in textos
             and "Total de reportes:" in textos,
         )

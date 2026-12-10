@@ -244,9 +244,17 @@ class MWXClient:
             raise ServidorError(MENSAJE_RESPUESTA, 200)
         return datos
 
-    def perfil(self, token: str) -> dict:
-        """``GET /v1/perfil`` (campaña + cuentas asignadas, sin contrasenas)."""
-        respuesta = self._pedir("GET", "/v1/perfil", token=token)
+    def perfil(self, token: str, incluir_inactivas: bool = False) -> dict:
+        """``GET /v1/perfil`` (campaña + cuentas asignadas, sin contrasenas).
+
+        ``incluir_inactivas=True`` añade ``?incluir_inactivas=1``; el servidor
+        solo lo aplica a usuarios de branding (`MWX_BRANDING_USERS`). Sin el
+        flag la petición es idéntica a la anterior.
+        """
+        ruta = "/v1/perfil"
+        if incluir_inactivas:
+            ruta += "?incluir_inactivas=1"
+        respuesta = self._pedir("GET", ruta, token=token)
         datos = self._json(respuesta, "perfil")
         if isinstance(datos.get("perfil"), dict) and "cuentas" not in datos:
             return datos["perfil"]
@@ -302,3 +310,58 @@ class MWXClient:
         )
         datos = self._json(respuesta, "evento")
         return bool(datos.get("ok", True))
+
+    def marcar_suspendidas(
+        self, token: str, usuarios, motivo: str = ""
+    ) -> dict:
+        """``POST /v1/cuentas/suspender``: ELIMINA cuentas suspendidas.
+
+        Aunque el nombre historico diga "suspender", el backend borra la fila
+        (limpieza) y sus asignaciones. Normaliza los usernames (sin
+        ``@``/espacios, minúsculas y sin duplicados). Sin usuarios devuelve
+        ``{"ok": True, "actualizadas": 0}`` sin tocar la red. Un backend viejo
+        (404/405) o cualquier error devuelve ``{"ok": False, "actualizadas": 0,
+        "error": "..."}``: el brandeo local ya borro la cuenta, así que el
+        fallo remoto no interrumpe la campaña.
+        """
+        normalizados = []
+        vistos = set()
+        for valor in usuarios or []:
+            texto = str(valor or "").strip().lstrip("@").strip().lower()
+            if not texto or texto in vistos:
+                continue
+            vistos.add(texto)
+            normalizados.append(texto)
+        if not normalizados:
+            return {"ok": True, "actualizadas": 0}
+        try:
+            respuesta = self._pedir(
+                "POST",
+                "/v1/cuentas/suspender",
+                token=token,
+                cuerpo={
+                    "usuarios": normalizados,
+                    "motivo": str(motivo or "")[:500],
+                },
+            )
+        except Exception as error:
+            return {
+                "ok": False,
+                "actualizadas": 0,
+                "error": mensaje_amigable(error),
+            }
+        codigo = int(getattr(respuesta, "status_code", 0) or 0)
+        if codigo in (404, 405):
+            return {
+                "ok": False,
+                "actualizadas": 0,
+                "error": "el servidor no permite eliminar cuentas suspendidas",
+            }
+        try:
+            return self._json(respuesta, "suspender")
+        except Exception as error:
+            return {
+                "ok": False,
+                "actualizadas": 0,
+                "error": mensaje_amigable(error),
+            }

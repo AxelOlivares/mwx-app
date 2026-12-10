@@ -6,7 +6,7 @@ from web.ui import cabecera
 
 
 def render(usuario: dict):
-    cabecera("📅 CALENDARIO: PROGRAMACIÓN", "Programación de tareas automáticas")
+    cabecera("Calendario: programación", "Programación de tareas automáticas")
     
     tabs = st.tabs([
         "➕ Programar Tarea",

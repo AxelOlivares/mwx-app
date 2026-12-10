@@ -14,8 +14,9 @@ Pestanas:
   3. ⚙️ Campana: hashtags, contexto, narrativa, URLs, imagenes y topes.
   4. 📊 Actividad / Seguridad: ultimos eventos, URL del API y acciones masivas.
   5. ⬇️ Ejecutable / Actualizaciones: descarga del ZIP publicado por
-     plataforma (Windows / macOS arm64 / macOS Intel) y publicación de una
-     actualización remota (obligatoria u opcional) en `app_releases`.
+     plataforma (Windows / macOS arm64 / macOS Intel) de MWX APP y del
+     ejecutable MWX BRANDING (Windows, sin autoactualizador), y publicación de
+     releases en `app_releases`.
 
 Reglas de seguridad:
   - NUNCA se muestran hashes ni contrasenas (la tabla solo expone metadatos).
@@ -2097,6 +2098,26 @@ PLATAFORMAS_RELEASE = {
     "mac-intel": "macOS Intel (x86_64)",
 }
 
+# Aplicaciones que publican releases desde esta pestana. MWX BRANDING es un
+# ejecutable APARTE (solo Windows, sin autoactualizador): se publica para
+# descargarlo desde la web, no para que se actualice solo.
+APLICACIONES_RELEASE = {
+    "mwx_app": "MWX APP",
+    "branding": "MWX BRANDING",
+}
+
+URL_DESCARGA_BRANDING = (
+    "https://mwx-api-production.up.railway.app/v1/app/descargar?app=branding"
+)
+
+
+def _etiqueta_app(app: str) -> str:
+    """Etiqueta legible de una app de release (MWX APP / MWX BRANDING)."""
+    clave = _texto(app)
+    if clave in APLICACIONES_RELEASE:
+        return APLICACIONES_RELEASE[clave]
+    return clave or APLICACIONES_RELEASE["mwx_app"]
+
 
 def _etiqueta_plataforma(plataforma: str) -> str:
     """Etiqueta legible de una clave de plataforma de release."""
@@ -2135,6 +2156,32 @@ def _plataforma_de_version_segura(version: str) -> str:
         pass
     clave = _plataforma_desde_texto(texto) or "windows"
     return _etiqueta_plataforma(clave)
+
+
+def _version_actual_app(version_actual, app: str) -> str:
+    """`version_actual(app)`; "" si el core instalado no acepta `app`.
+
+    El llamador aplica su propio default (MWX BRANDING usa "1.0.0"). Nunca
+    lanza."""
+    try:
+        return _texto(version_actual(app))
+    except Exception:
+        return ""
+
+
+def _es_version_branding(version: str) -> bool:
+    """True si la version pertenece a MWX BRANDING (prefijo `branding-`)."""
+    texto = _texto(version)
+    if not texto:
+        return False
+    try:
+        from core.app_releases import plataforma_de_version
+
+        if _texto(plataforma_de_version(texto)) == "branding":
+            return True
+    except Exception:
+        pass
+    return texto.lower().startswith("branding-")
 
 
 def _version_default_plataforma(plataforma: str, version_base: str) -> str:
@@ -2262,6 +2309,281 @@ def _mb(tamano) -> str:
         return ""
 
 
+def _seccion_ejecutable_branding(
+    empaquetar_dist,
+    publicar_release,
+    version_actual,
+) -> None:
+    """Descarga / empaquetado / publicacion de MWX BRANDING (solo Windows).
+
+    MWX BRANDING NO tiene autoactualizador: el ZIP se publica solo para
+    descargarlo desde esta pagina. La marca de «obligatoria» es informativa.
+    Ninguna accion se ejecuta al renderizar: solo al pulsar los botones."""
+    etiqueta = "MWX BRANDING (Windows .exe)"
+    version_base = _version_actual_app(version_actual, "branding") or "1.0.0"
+    if "mwx_release_version_branding" not in st.session_state:
+        st.session_state["mwx_release_version_branding"] = version_base
+    version_actual_txt = (
+        _texto(st.session_state.get("mwx_release_version_branding"))
+        or version_base
+    )
+
+    # ---------------- Descargar el ejecutable ----------------
+    st.markdown(f"#### 📦 Descargar el ejecutable · {etiqueta}")
+    st.caption(
+        "MWX BRANDING se descarga desde la web y NO se autoactualiza: esta "
+        "app no consulta releases al abrirse. La marca «obligatoria» no "
+        "bloquea nada."
+    )
+    ultimo = _cache_ultimo_release("branding")
+    disponible = bool(isinstance(ultimo, dict) and ultimo.get("disponible"))
+    if disponible:
+        version = _texto(ultimo.get("version")) or "(sin versión)"
+        col_ver, col_fecha, col_tam, col_oblig = st.columns(4)
+        col_ver.metric("Versión", version)
+        col_fecha.metric("Publicada", _texto(ultimo.get("fecha"))[:16] or "—")
+        col_tam.metric("Tamaño", _mb(ultimo.get("tamano")) or "—")
+        col_oblig.metric(
+            "Obligatoria",
+            "Sí" if ultimo.get("obligatorio") else "No",
+        )
+        notas = _texto(ultimo.get("notas"))
+        if notas:
+            st.caption(f"Notas: {notas}")
+        version_corta = version
+        if version_corta.lower().startswith("branding-"):
+            version_corta = version_corta[len("branding-"):]
+        filename = _texto(ultimo.get("filename")) or (
+            f"MWX-BRANDING-{version_corta}.zip"
+        )
+        contenido = _cache_contenido_release(
+            _texto(ultimo.get("version")),
+            _texto(ultimo.get("sha256")),
+        )
+        if contenido:
+            st.download_button(
+                f"⬇️ Descargar MWX BRANDING {version}",
+                data=contenido,
+                file_name=filename,
+                mime="application/zip",
+                key="dl_mwx_branding",
+            )
+        else:
+            st.warning(
+                "El release está registrado pero su contenido no se pudo leer."
+            )
+    else:
+        try:
+            ruta_dist = _texto(resolver_ruta("dist/MWX BRANDING"))
+        except Exception:
+            ruta_dist = ""
+        existe_dist = bool(ruta_dist) and os.path.isdir(ruta_dist)
+        if existe_dist:
+            st.info(
+                "Todavía no hay release de MWX BRANDING. Existe la carpeta "
+                f"`{ruta_dist}`: puedes empaquetarla y descargar el ZIP."
+            )
+            if st.button(
+                "📦 Empaquetar dist/MWX BRANDING",
+                key="mwx_btn_empaquetar_branding",
+            ):
+                with st.spinner("Empaquetando MWX BRANDING…"):
+                    try:
+                        resultado = empaquetar_dist(
+                            origen="dist/MWX BRANDING",
+                            version=version_actual_txt,
+                            app="branding",
+                        )
+                    except TypeError as e:
+                        # Core viejo sin soporte de `app`: avisar claro en vez
+                        # de reventar la pestana.
+                        resultado = {
+                            "ok": False,
+                            "error": (
+                                "La capa de releases instalada no admite "
+                                f"app='branding': {e}"
+                            ),
+                        }
+                if resultado.get("ok") and resultado.get("zip"):
+                    st.session_state["mwx_zip_local_branding"] = resultado[
+                        "zip"
+                    ]
+                    st.success(
+                        "ZIP generado: "
+                        f"{resultado.get('filename') or resultado['zip']} "
+                        f"({_mb(resultado.get('tamano')) or '—'})."
+                    )
+                else:
+                    st.error(
+                        resultado.get("error")
+                        or "No se pudo empaquetar dist/MWX BRANDING."
+                    )
+            ruta_zip = _texto(
+                st.session_state.get("mwx_zip_local_branding")
+            )
+            if ruta_zip and os.path.isfile(ruta_zip):
+                try:
+                    datos_zip = Path(ruta_zip).read_bytes()
+                except Exception as e:
+                    datos_zip = b""
+                    st.error(f"No se pudo leer el ZIP local: {e}")
+                if datos_zip:
+                    st.download_button(
+                        "⬇️ Descargar ZIP local",
+                        data=datos_zip,
+                        file_name=os.path.basename(ruta_zip),
+                        mime="application/zip",
+                        key="dl_mwx_branding_local",
+                    )
+            st.caption(
+                "En Railway no existe `dist/`: allí hay que compilar en local "
+                "con `build_branding.bat` y subir el ZIP en «Publicar release "
+                "de MWX BRANDING»."
+            )
+        else:
+            st.info(
+                "Todavía no hay release de MWX BRANDING. Compila el ejecutable "
+                "con `build_branding.bat` y publica el ZIP en la sección de "
+                "abajo."
+            )
+
+    st.caption("URL pública directa para compartir sin login:")
+    st.code(URL_DESCARGA_BRANDING, language=None)
+
+    st.markdown("---")
+
+    # ---------------- Publicar release de MWX BRANDING ----------------
+    st.markdown("#### 🚀 Publicar release de MWX BRANDING")
+    st.caption(
+        "MWX BRANDING se descarga desde esta página y NO se autoactualiza: "
+        "la marca de obligatoria es solo informativa (no bloquea ninguna "
+        "app). Se conservan los 2 releases más recientes de MWX BRANDING."
+    )
+    subido = st.file_uploader(
+        "Paquete ZIP de MWX BRANDING",
+        type=["zip"],
+        key="mwx_release_zip_branding",
+        help=(
+            "Máximo 150 MB. ZIP generado con build_branding.bat "
+            "(dist/MWX BRANDING)."
+        ),
+    )
+    if subido is not None:
+        try:
+            tamano_subido = len(subido.getvalue())
+        except Exception:
+            tamano_subido = 0
+        if tamano_subido > 150 * 1024 * 1024:
+            st.warning(
+                f"El archivo pesa {_mb(tamano_subido)}: el máximo es 150 MB."
+            )
+        else:
+            st.caption(f"Archivo cargado: {_mb(tamano_subido)}.")
+    version_nueva = st.text_input(
+        "Versión del release",
+        key="mwx_release_version_branding",
+        help=(
+            "Versión de MWX BRANDING (p. ej. 1.0.0). Se guarda como "
+            "«branding-<versión>» y no afecta a la versión de MWX APP. Si ya "
+            "existe, se reemplaza."
+        ),
+    )
+    obligatorio = st.checkbox(
+        "Marcar como obligatoria (informativo: MWX BRANDING no se "
+        "autoactualiza)",
+        value=False,
+        key="mwx_release_obligatorio_branding",
+    )
+    notas = st.text_area(
+        "Notas de la versión (opcional)",
+        key="mwx_release_notas_branding",
+        height=80,
+    )
+
+    if st.button(
+        "🚀 Publicar release de MWX BRANDING",
+        type="primary",
+        key="mwx_release_publicar_branding",
+    ):
+        nombre_subido = _texto(getattr(subido, "name", ""))
+        if subido is None:
+            st.warning("Adjunta un ZIP de MWX BRANDING.")
+        elif not _texto(version_nueva):
+            st.warning("Escribe una versión para el release.")
+        else:
+            try:
+                contenido = subido.getvalue()
+            except Exception as e:
+                contenido = b""
+                st.error(f"No se pudo leer el archivo subido: {e}")
+            if contenido:
+                argumentos = {}
+                if nombre_subido:
+                    argumentos["filename"] = nombre_subido
+                try:
+                    resultado = publicar_release(
+                        contenido,
+                        _texto(version_nueva),
+                        bool(obligatorio),
+                        _texto(notas),
+                        app="branding",
+                        **argumentos,
+                    )
+                except TypeError:
+                    # Core viejo sin `app`: se publica con la firma clasica
+                    # (la version/filename los normaliza el core nuevo).
+                    resultado = publicar_release(
+                        contenido,
+                        _texto(version_nueva),
+                        bool(obligatorio),
+                        _texto(notas),
+                        **argumentos,
+                    )
+                if resultado.get("ok"):
+                    st.success(
+                        "Release de MWX BRANDING publicado: "
+                        f"v{resultado.get('version')} · "
+                        f"{_mb(resultado.get('tamano')) or '—'} · "
+                        f"sha256 {str(resultado.get('sha256'))[:12]}…"
+                    )
+                    st.info(
+                        "Ya puedes compartir el enlace público de descarga. "
+                        "MWX BRANDING no se autoactualiza: los usuarios deben "
+                        "volver a descargarlo cuando publiques una versión."
+                    )
+                    _limpiar_cache_releases()
+                else:
+                    st.error(
+                        resultado.get("error")
+                        or "No se pudo publicar el release de MWX BRANDING."
+                    )
+
+    releases = _cache_listar_releases(10, "branding")
+    if releases:
+        st.markdown(
+            "##### 🗂️ Releases publicados de MWX BRANDING (máx. 2)"
+        )
+        st.dataframe(
+            [
+                {
+                    "versión": _texto(r.get("version")),
+                    "Plataforma": "MWX BRANDING",
+                    "obligatoria": "Sí" if r.get("obligatorio") else "No",
+                    "tamaño": _mb(r.get("tamano")) or "—",
+                    "fecha": _texto(r.get("fecha"))[:16],
+                    "sha256": _texto(r.get("sha256"))[:12],
+                    "filename": _texto(r.get("filename")) or "—",
+                }
+                for r in releases
+            ],
+            use_container_width=True,
+        )
+    else:
+        st.caption(
+            "Todavía no hay releases de MWX BRANDING publicados."
+        )
+
+
 def _tab_ejecutable() -> None:
     """Descarga del ejecutable MWX APP + publicacion de actualizaciones.
 
@@ -2272,11 +2594,6 @@ def _tab_ejecutable() -> None:
     de empaquetado o publicacion se ejecuta al renderizar: solo al pulsar los
     botones."""
     st.markdown("### ⬇️ Ejecutable / Actualizaciones")
-    st.caption(
-        "El ZIP se guarda en la base de datos (`app_releases`) para que la API "
-        "lo sirva y cada app se actualice sola al abrirse. Windows y macOS se "
-        "publican por separado."
-    )
     try:
         from core.app_releases import (
             empaquetar_dist,
@@ -2288,6 +2605,48 @@ def _tab_ejecutable() -> None:
         return
 
     _mostrar_flash("mwx_release_flash")
+
+    app = st.radio(
+        "Aplicación",
+        options=list(APLICACIONES_RELEASE.keys()),
+        format_func=_etiqueta_app,
+        index=0,
+        horizontal=True,
+        key="mwx_release_app",
+    )
+    app = _texto(app) or "mwx_app"
+    if app not in APLICACIONES_RELEASE:
+        app = "mwx_app"
+
+    # Al cambiar de app se reinicia SOLO la version de la app elegida; la
+    # version de la otra app no se toca en este run (cada una tiene su clave).
+    app_previa = _texto(st.session_state.get("mwx_release_app_prev"))
+    if app_previa != app:
+        if app == "branding":
+            st.session_state.pop("mwx_release_version_branding", None)
+        else:
+            st.session_state.pop("mwx_release_version", None)
+            st.session_state.pop("mwx_release_plataforma_prev", None)
+    st.session_state["mwx_release_app_prev"] = app
+
+    if app == "branding":
+        st.caption(
+            "MWX BRANDING es el ejecutable de brandeo masivo (solo Windows). "
+            "Se descarga desde esta web y NO se autoactualiza: la marca de "
+            "«obligatoria» es solo informativa."
+        )
+        _seccion_ejecutable_branding(
+            empaquetar_dist,
+            publicar_release,
+            version_actual,
+        )
+        return
+
+    st.caption(
+        "El ZIP se guarda en la base de datos (`app_releases`) para que la API "
+        "lo sirva y cada app se actualice sola al abrirse. Windows y macOS se "
+        "publican por separado."
+    )
 
     plataforma = st.radio(
         "Plataforma del ejecutable",
@@ -2522,7 +2881,12 @@ def _tab_ejecutable() -> None:
                         or "No se pudo publicar la actualización."
                     )
 
-    releases = _cache_listar_releases(10)
+    # La tabla de MWX APP nunca mezcla los releases de MWX BRANDING.
+    releases = [
+        r
+        for r in _cache_listar_releases(10)
+        if not _es_version_branding(r.get("version"))
+    ]
     if releases:
         st.markdown(
             "##### 🗂️ Releases publicados (máx. 2 por plataforma)"
@@ -2562,7 +2926,7 @@ def render(usuario: dict) -> None:
     _aplicar_limpieza()
 
     cabecera(
-        "📲 MWX APP",
+        "MWX APP",
         "Usuarios, cuentas asignadas y campaña del ejecutable",
     )
     st.caption(

@@ -515,7 +515,7 @@ def _render_proceso_activo() -> None:
 
 def render(usuario: dict):
     cabecera(
-        "🚩 REPORTAR POSTS O CUENTAS",
+        "Reportar posts o cuentas",
         "Reporta publicaciones o perfiles en X con tus cuentas",
     )
 

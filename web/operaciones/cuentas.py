@@ -1169,27 +1169,32 @@ def _mostrar_resumen_sincronizacion(res: dict):
 # ============================ TABS ============================
 
 def _tab_importar():
-    st.markdown("### 📥 Importar lote de cuentas")
+    st.markdown("### Importar cuentas")
     st.caption(
-        "Una cuenta por línea, campos separados por `:`; los dos últimos son "
-        "**opcionales**:\n"
-        "`username:password:totp_secret:email:email_password:auth_token:cookies:user_agent`\n"
-        "El 7º campo (`cookies`) acepta **JSON crudo** (`[...]` o "
-        "`{\"cookies\":[...]}`) o **base64**, y el 8º (`user_agent`) es el UA "
-        "original del lote. También se acepta el campo `ua=`/`user_agent=` en "
-        "cualquier posición de la línea.\n"
-        "Las cookies se guardan **COMPLETAS** (`auth_token`, `ct0`, `twid`…), "
-        "no solo el `auth_token`: son las que se inyectan al abrir Chrome. Sin "
-        "cookies la cuenta igual se importa y el validador obtiene el `ct0` con "
-        "el `auth_token`."
+        "Una cuenta por línea. Los campos opcionales se detectan automáticamente."
     )
+    with st.expander("Formato del lote", expanded=False):
+        st.code(
+            "username:password:totp_secret:email:email_password:auth_token"
+            "[:cookies][:user_agent]",
+            language=None,
+        )
+        st.caption(
+            "El 7º campo (`cookies`) acepta JSON crudo o base64. El 8º "
+            "(`user_agent`) es el UA original del lote; también se acepta "
+            "`ua=`/`user_agent=` en cualquier posición.\n\n"
+            "Las cookies se guardan completas (`auth_token`, `ct0`, `twid`…): "
+            "son las que se inyectan al abrir Chrome. Sin cookies la cuenta "
+            "igual se importa y el validador obtiene el `ct0` con el "
+            "`auth_token`."
+        )
 
     texto_lote = st.text_area(
-        "Pega aquí el lote (una cuenta por línea)", height=220, key="imp_texto"
+        "Pega aquí el lote (una cuenta por línea)", height=200, key="imp_texto"
     )
     archivo = st.file_uploader("o sube un archivo .txt", type=["txt"], key="imp_archivo")
 
-    st.markdown("#### 🏷️ Sección y registro del lote")
+    st.markdown("#### Sección y registro del lote")
     st.caption(
         "Se aplican a TODAS las líneas importadas. En cuentas ya existentes "
         "solo se pisan si eliges un valor distinto de 'Sin asignar' / 'Sin definir'."
@@ -5620,7 +5625,7 @@ def _on_cambio_pestana():
 
 def render(usuario):
     cabecera(
-        "🗂️ CUENTAS",
+        "Cuentas",
         "Perfiles, secciones (IP/CI/Libertad/Justicia), registro de lenguaje, nombres y validación",
     )
 
@@ -5672,7 +5677,7 @@ def render(usuario):
         st.session_state["cuentas_modo_selector"] = _modo_de_tab(seleccion_guardada)
 
     modo = st.radio(
-        "📍 MODO:",
+        "Vista",
         list(MODOS_TABS),
         key="cuentas_modo_selector",
         horizontal=True,
@@ -5687,7 +5692,7 @@ def render(usuario):
     if st.session_state.get("cuentas_pestana_selector") not in tabs_modo:
         st.session_state["cuentas_pestana_selector"] = tabs_modo[0]
     seleccion = st.radio(
-        "📍 SECCIÓN:",
+        "Sección",
         tabs_modo,
         key="cuentas_pestana_selector",
         horizontal=True,

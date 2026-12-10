@@ -33,7 +33,7 @@ from web.operaciones._helpers import (
 
 
 def render(usuario: dict):
-    cabecera("⏰ Reparto por Hora", "Acciones orgánicas por cuenta, distribuidas en una hora")
+    cabecera("Reparto por hora", "Acciones orgánicas por cuenta, distribuidas en una hora")
 
     cuentas = cuentas_por_plataforma("twitter")
     if not cuentas:

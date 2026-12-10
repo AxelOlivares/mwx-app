@@ -12,7 +12,7 @@ from web.operaciones._helpers import (
 
 
 def render(usuario: dict):
-    cabecera("❤️ INFLUENCIA: LIKES", "Dar likes masivos en varias plataformas")
+    cabecera("Influencia: likes", "Likes masivos en varias plataformas")
     
     plataforma = st.selectbox(
         "Plataforma",

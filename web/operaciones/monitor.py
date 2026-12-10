@@ -8,7 +8,7 @@ from web.ui import cabecera, stat, divider
 
 
 def render(usuario: dict):
-    cabecera("📈 MONITOR: ACTIVIDAD", "Conteo de tweets y retweets por cuenta")
+    cabecera("Monitor: actividad", "Conteo de tweets y retweets por cuenta")
     
     tabs = st.tabs([
         "🔍 Revisar Actividad",

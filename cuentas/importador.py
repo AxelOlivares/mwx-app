@@ -376,6 +376,49 @@ def _cookies_formato_vendedor(ct0: str, auth_token: str) -> list:
 _RE_AUTH_TOKEN = re.compile(r"^[a-f0-9]{40}$")
 _RE_TOTP = re.compile(r"^[A-Z2-7]{16}$")
 _RE_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
+_RE_GUID = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+
+
+def _parsear_formato_ms_artifacts(partes: list) -> Optional[dict]:
+    """Formato del vendedor de 8 campos con token Microsoft + GUID.
+
+    Forma:
+        usuario:password:email:email_password:M.C...<token MS>:<GUID>:
+        <auth_token 40 hex>:<totp 16 base32>
+
+    El token Microsoft y el GUID NO se usan para X; se ignoran. Devuelve el
+    dict de credenciales o None si la línea no tiene exactamente esa forma.
+    """
+    if len(partes) != 8:
+        return None
+    usuario, password, email, email_password, token_ms, guid, auth, totp = (
+        partes
+    )
+    if not usuario or not password:
+        return None
+    if not _RE_EMAIL.fullmatch(email or ""):
+        return None
+    if not _RE_AUTH_TOKEN.fullmatch(auth or ""):
+        return None
+    if not _RE_TOTP.fullmatch(totp or ""):
+        return None
+    if not _RE_GUID.fullmatch(guid or ""):
+        return None
+    if len(token_ms or "") < 20:
+        return None
+    return {
+        "username": usuario,
+        "password": password,
+        "totp_secret": totp,
+        "email": email,
+        "email_password": email_password,
+        "auth_token": auth,
+        "cookies": None,
+        "user_agent": "",
+    }
 
 # Índice canónico de cada variable dentro de los seis campos base
 # (`usuario, password, totp, email, email_pass, auth_token`).
@@ -562,6 +605,12 @@ def _parsear_linea_impl(linea: str) -> Optional[dict]:
     # Los campos faltantes se rellenan con "" (no se descarta la línea).
     if len(partes) < 6:
         partes += [""] * (6 - len(partes))
+
+    # Formato vendedor de 8 campos con token Microsoft + GUID:
+    # usuario:pass:email:email_pass:M.C...:GUID:auth_token(40hex):totp(16base32)
+    formato_ms = _parsear_formato_ms_artifacts(partes)
+    if formato_ms is not None:
+        return formato_ms
 
     # 4) Campos extra: 7º = cookies (base64/JSON crudo), 8º = User-Agent. Los
     #    campos 7º/8º vacíos se ignoran; cualquier valor no vacío DESPUÉS del

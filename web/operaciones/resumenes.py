@@ -7,7 +7,7 @@ from web.ui import cabecera, stat, divider, empty_state
 
 
 def render(usuario: dict):
-    cabecera("📋 RESÚMENES EJECUTIVOS", "Resúmenes y mañaneras por cliente")
+    cabecera("Resúmenes ejecutivos", "Resúmenes y mañaneras por cliente")
     
     tabs = st.tabs([
         "🕐 Hoy",

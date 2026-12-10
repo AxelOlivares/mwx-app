@@ -11,7 +11,7 @@ def render(usuario: dict):
         st.error("Acceso restringido. Solo administradores.")
         return
     
-    cabecera("👑 ADMIN", "Gestión del sistema")
+    cabecera("Usuarios web", "Gestión de usuarios y permisos del dashboard")
     
     tabs = st.tabs([
         "👥 Usuarios",

@@ -2,13 +2,14 @@
 
 El dueño abre el dashboard en SU equipo, escribe el contexto/datos de la
 campana, pulsa "▶️ Ejecutar en local" y ve abrirse un Chrome que trabaja con
-las cuentas Tier 1 seleccionadas (SIN limite de cuentas: `MAX_CUENTAS = 0`
-delega el tope en `LOCAL_MAX_CUENTAS`; 0 = toda la flota Tier 1 elegible),
-con proxies residenciales opcionales (un proxy sticky por cuenta), sin cargar
-imagenes de X para ahorrar datos y con espera opcional del reto Cloudflare,
-alternando posts con imagen y retweets con cita del tweet ancla, repartidos en
-la ventana elegida (60 minutos por defecto) y con un tope diario por cuenta
-(49 por defecto, el limite aproximado de X para cuentas no premium).
+TODAS las cuentas activas que su tier permita (SIN limite de cuentas:
+`MAX_CUENTAS = 0` delega el tope en `LOCAL_MAX_CUENTAS`; 0 = toda la flota
+elegible), con proxies residenciales opcionales (un proxy sticky por cuenta),
+sin cargar imagenes de X para ahorrar datos y con espera opcional del reto
+Cloudflare, alternando posts con imagen y retweets con cita del tweet ancla
+(Tier 2 solo citas; Tier 3 solo RT simple), repartidos en la ventana elegida
+(60 minutos por defecto) y con un tope diario por cuenta (49 por defecto, el
+limite aproximado de X para cuentas no premium).
 
 El trabajo real lo hace `activaciones/local.py` (backend en paralelo):
 
@@ -60,7 +61,7 @@ from web.operaciones._helpers import aviso_verificacion
 PREFIX = "local"
 
 # Tope de cuentas del modo local. 0 = sin limite (lo define LOCAL_MAX_CUENTAS;
-# 0 = todas las Tier 1 elegibles). El backend tambien lo valida.
+# 0 = todas las cuentas elegibles). El backend tambien lo valida.
 MAX_CUENTAS = 0
 
 # Estados que cuentan como "campana en curso" (bloquean lanzar otra).
@@ -72,7 +73,7 @@ LOG_MAX = 200
 
 # Texto fijo del panel informativo de la pagina.
 PANEL_INFO = (
-    "🖥️ Chrome visible · proxies opcionales · solo Tier 1 · "
+    "🖥️ Chrome visible · proxies opcionales · todas las cuentas elegibles · "
     "reparto en la ventana"
 )
 
@@ -512,7 +513,7 @@ def _validar_formulario(
     if total <= 0:
         return (
             False,
-            "Selecciona al menos una cuenta Tier 1 para ejecutar en local.",
+            "Selecciona al menos una cuenta elegible para ejecutar en local.",
             "",
         )
     try:
@@ -808,17 +809,152 @@ def _etiqueta_cuenta(usuario: str, nombre: str = "") -> str:
     return f"@{usuario}"
 
 
-def _cargar_cuentas_tier1() -> list:
-    """Cuentas Twitter activas de Tier 1 (con sesion/pausa para la UI).
+def _roles_potenciales_tier(tier: str) -> list:
+    """Roles locales que ese tier podria ejecutar (para la UI).
 
-    Comparacion PEREZOSA (dentro del render) para que la pagina no dependa de
-    la BD al importarse. Devuelve dicts:
-    `{"usuario", "nombre", "etiqueta", "tiene_sesion", "pausada"}`.
-    Nunca lanza: ante error muestra el detalle y devuelve [] (la pagina sigue).
+    La elegibilidad real depende del material de la campaña (sin URLs Tier 2/3
+    no tienen rol); aqui solo se muestra el potencial por tier."""
+    if tier == "tier3":
+        return ["rt"]
+    if tier == "tier2":
+        return ["cita"]
+    return ["hashtags", "cita"]
+
+
+# Orden y nombres legibles de las secciones en el selector de cuentas.
+SECCIONES_CUENTAS = (
+    ("JUS", "Justicia"),
+    ("LIB", "Libertad"),
+    ("CI", "Ciudadanía"),
+    ("IP", "Institución Privada"),
+    ("", "Sin sección"),
+)
+
+
+def _nombre_seccion_cuenta(codigo: str) -> str:
+    """Nombre legible de una sección ("JUS" -> "Justicia")."""
+    for clave, nombre in SECCIONES_CUENTAS:
+        if clave == (codigo or ""):
+            return nombre
+    return "Sin sección"
+
+
+def _tier_etiqueta_cuenta(tier: str) -> str:
+    """Etiqueta corta del tier para la vista previa."""
+    return {
+        "tier1": "Tier 1",
+        "tier2": "Tier 2",
+        "tier3": "Tier 3",
+    }.get(tier or "", "Sin tier")
+
+
+def _estado_cuenta_fila(fila: dict) -> str:
+    """Estado legible de una fila de cuenta (para la vista previa)."""
+    if not isinstance(fila, dict):
+        return "Sin datos"
+    if fila.get("verificacion"):
+        return "En verificación"
+    if fila.get("pausada"):
+        return "Pausada"
+    if not fila.get("tiene_sesion"):
+        return "Sin sesión"
+    if fila.get("apta"):
+        return "Lista"
+    return "No elegible"
+
+
+def _filtrar_cuentas_local(
+    filas: list,
+    seccion: str = "",
+    texto: str = "",
+    estado: str = "listas",
+) -> list:
+    """Filtra las filas de cuentas por sección, búsqueda y estado.
+
+    `estado` acepta "listas" (apta), "todas", "sesion" (con sesión),
+    "pausadas" y "verificacion". Cualquier valor raro cae a "listas". La
+    búsqueda es case-insensitive sobre usuario/nombre/etiqueta."""
+    filas = [f for f in (filas or []) if isinstance(f, dict)]
+    seccion = str(seccion or "").strip().upper()
+    consulta = " ".join(str(texto or "").split()).lower()
+    estado = str(estado or "listas").strip().lower()
+
+    def _coincide_estado(fila: dict) -> bool:
+        if estado == "todas":
+            return True
+        if estado == "sesion":
+            return bool(fila.get("tiene_sesion"))
+        if estado == "pausadas":
+            return bool(fila.get("pausada"))
+        if estado == "verificacion":
+            return bool(fila.get("verificacion"))
+        return bool(fila.get("apta"))
+
+    salida = []
+    for fila in filas:
+        if seccion and str(fila.get("seccion") or "").upper() != seccion:
+            continue
+        if not _coincide_estado(fila):
+            continue
+        if consulta:
+            texto_fila = " ".join(
+                str(fila.get(campo) or "")
+                for campo in ("usuario", "nombre", "etiqueta")
+            ).lower()
+            if consulta not in texto_fila:
+                continue
+        salida.append(fila)
+    return salida
+
+
+def _conteo_por_seccion(filas: list) -> dict:
+    """Cuenta las filas por código de sección (incluye "" sin asignar)."""
+    conteo = {clave: 0 for clave, _ in SECCIONES_CUENTAS}
+    for fila in filas or []:
+        if not isinstance(fila, dict):
+            continue
+        clave = str(fila.get("seccion") or "").upper()
+        if clave not in conteo:
+            clave = ""
+        conteo[clave] = conteo.get(clave, 0) + 1
+    return conteo
+
+
+def _aplicar_accion_seleccion(actual: list, visibles: list, accion: str) -> list:
+    """Aplica una acción de selección manteniendo el orden y sin duplicados.
+
+    Acciones: "sumar", "reemplazar", "quitar", "limpiar". Cualquier otra
+    devuelve la selección actual sin cambios."""
+    actuales = [str(x) for x in (actual or []) if str(x or "").strip()]
+    visibles_ok = [str(x) for x in (visibles or []) if str(x or "").strip()]
+    accion = str(accion or "").strip().lower()
+    if accion == "sumar":
+        return list(dict.fromkeys(actuales + visibles_ok))
+    if accion == "reemplazar":
+        return list(dict.fromkeys(visibles_ok))
+    if accion == "quitar":
+        fuera = set(visibles_ok)
+        return [x for x in actuales if x not in fuera]
+    if accion == "limpiar":
+        return []
+    return actuales
+
+
+def _cargar_cuentas_tier1() -> list:
+    """Cuentas Twitter activas (TODAS) con sus datos para la UI.
+
+    Conserva el NOMBRE por compatibilidad con tests/monkeypatch, pero ya NO
+    filtra por Tier 1: devuelve todas las cuentas activas y la elegibilidad
+    final (tier + material + sesion/pausa/verificacion) la decide el backend.
+    Devuelve dicts:
+    `{"usuario", "nombre", "etiqueta", "tiene_sesion", "pausada",
+    "verificacion", "seccion", "tier", "roles", "apta"}`. Nunca lanza: ante
+    error muestra el detalle y devuelve [] (la pagina sigue).
     """
     try:
         from core.database import get_db_session
         from core.models import Cuenta
+        from core.secciones import normalizar_seccion
         from core.tiers import normalizar_tier
         from web.operaciones._helpers import es_pausada_activacion
     except Exception as e:  # noqa: BLE001
@@ -829,12 +965,12 @@ def _cargar_cuentas_tier1() -> list:
         with get_db_session() as db:
             cuentas = (
                 db.query(Cuenta)
-                .filter(Cuenta.plataforma == "twitter", Cuenta.activa == True)
+                .filter(Cuenta.plataforma == "twitter", Cuenta.activa == True)  # noqa: E712
                 .order_by(Cuenta.usuario)
                 .all()
             )
     except Exception as e:  # noqa: BLE001
-        st.error(f"No se pudieron cargar las cuentas Tier 1: {e}")
+        st.error(f"No se pudieron cargar las cuentas elegibles: {e}")
         return []
 
     filas: list = []
@@ -846,8 +982,11 @@ def _cargar_cuentas_tier1() -> list:
             tier = normalizar_tier(getattr(cuenta, "tier_calidad", ""))
         except Exception:
             tier = ""
-        if tier != "tier1":
-            continue
+        try:
+            seccion = normalizar_seccion(getattr(cuenta, "seccion", ""))
+        except Exception:
+            seccion = ""
+        roles = _roles_potenciales_tier(tier)
         nombre = str(
             getattr(cuenta, "nombre_mostrado", "")
             or getattr(cuenta, "handle_actual", "")
@@ -857,13 +996,30 @@ def _cargar_cuentas_tier1() -> list:
             pausada = bool(es_pausada_activacion(cuenta))
         except Exception:
             pausada = False
+        try:
+            from core.verificacion import esta_pendiente
+
+            verificacion = bool(esta_pendiente(cuenta))
+        except Exception:
+            verificacion = bool(
+                getattr(cuenta, "verificacion_pendiente", False)
+            )
+        tiene_sesion = _cuenta_tiene_sesion(cuenta)
         filas.append(
             {
                 "usuario": usuario,
                 "nombre": nombre,
                 "etiqueta": _etiqueta_cuenta(usuario, nombre),
-                "tiene_sesion": _cuenta_tiene_sesion(cuenta),
+                "tiene_sesion": tiene_sesion,
                 "pausada": pausada,
+                "verificacion": verificacion,
+                "seccion": seccion,
+                "tier": tier,
+                "roles": roles,
+                "apta": bool(roles)
+                and tiene_sesion
+                and not pausada
+                and not verificacion,
             }
         )
     return filas
@@ -878,10 +1034,18 @@ def _defaults_cuentas(filas: list, maximo: int = MAX_CUENTAS) -> list:
     `maximo > 0` recorta a esa cantidad. Nunca lanza."""
     filas = [fila for fila in (filas or []) if isinstance(fila, dict)]
     candidatas = [
-        fila for fila in filas if fila.get("tiene_sesion") and not fila.get("pausada")
+        fila
+        for fila in filas
+        if fila.get("tiene_sesion")
+        and not fila.get("pausada")
+        and not fila.get("verificacion")
     ]
     if not candidatas:
-        candidatas = [fila for fila in filas if fila.get("tiene_sesion")]
+        candidatas = [
+            fila
+            for fila in filas
+            if fila.get("tiene_sesion") and not fila.get("verificacion")
+        ]
     if not candidatas:
         candidatas = filas
     etiquetas = [
@@ -1349,7 +1513,7 @@ def _render_proceso_activo(max_pasos=None) -> None:
 def _formulario(filas: list) -> None:
     """Formulario completo del modo local (sin campana en curso)."""
     defaults = _parametros_default()
-    tope_cuentas = MAX_CUENTAS  # 0 = sin limite: toda la flota Tier 1
+    tope_cuentas = MAX_CUENTAS  # 0 = sin limite: toda la flota elegible
 
     contexto = st.text_area(
         "📝 Contexto / tema de los posts",
@@ -1587,34 +1751,257 @@ def _formulario(filas: list) -> None:
         ),
     )
 
-    st.markdown("### 👥 Cuentas Tier 1")
+    st.markdown("### 👥 Cuentas elegibles")
     total = len(filas)
     con_sesion = len([fila for fila in filas if fila.get("tiene_sesion")])
     pausadas = len([fila for fila in filas if fila.get("pausada")])
-    columnas = st.columns(3)
-    columnas[0].metric("Tier 1 total", total)
-    columnas[1].metric("Tier 1 con sesión", con_sesion)
+    verificacion = len([fila for fila in filas if fila.get("verificacion")])
+    tier1 = len([fila for fila in filas if fila.get("tier") == "tier1"])
+    tier2 = len([fila for fila in filas if fila.get("tier") == "tier2"])
+    tier3 = len([fila for fila in filas if fila.get("tier") == "tier3"])
+    sin_tier = len(
+        [fila for fila in filas if fila.get("tier") not in ("tier1", "tier2", "tier3")]
+    )
+    columnas = st.columns(4)
+    columnas[0].metric("Cuentas elegibles", total)
+    columnas[1].metric("Con sesión", con_sesion)
     columnas[2].metric("Pausadas", pausadas)
+    columnas[3].metric("En verificación", verificacion)
+    columnas_tier = st.columns(4)
+    columnas_tier[0].metric("Tier 1", tier1)
+    columnas_tier[1].metric("Tier 2", tier2)
+    columnas_tier[2].metric("Tier 3", tier3)
+    columnas_tier[3].metric("Sin tier", sin_tier)
+    st.caption(
+        "El backend usa cada cuenta según su tier: Tier 1 / sin tier publican "
+        "posts y citas; Tier 2 solo citas (necesita URLs); Tier 3 solo RT "
+        "simple (necesita URLs)."
+    )
 
+    # --- Filtros por sección, búsqueda y estado ---
+    conteo_secciones = _conteo_por_seccion(filas)
+    # Justicia y Libertad siempre visibles (aunque hoy tengan 0 cuentas);
+    # las demás secciones aparecen solo si tienen cuentas.
+    secciones_visibles = [
+        (codigo, nombre)
+        for codigo, nombre in SECCIONES_CUENTAS
+        if codigo in ("JUS", "LIB") or conteo_secciones.get(codigo, 0)
+    ]
+    partes_conteo = [
+        f"{nombre} {conteo_secciones.get(codigo, 0)}"
+        for codigo, nombre in secciones_visibles
+    ]
+    if partes_conteo:
+        st.caption("Por sección: " + " · ".join(partes_conteo))
+
+    opciones_seccion = {"Todas": ""}
+    for codigo, nombre in secciones_visibles:
+        cantidad = conteo_secciones.get(codigo, 0)
+        opciones_seccion[f"{nombre} ({cantidad})"] = codigo
+    etiqueta_seccion_sel = st.radio(
+        "Sección",
+        list(opciones_seccion),
+        horizontal=True,
+        key=f"{PREFIX}_filtro_seccion",
+        help="Filtra la lista para elegir cuentas de una sola sección.",
+    )
+    seccion_sel = opciones_seccion.get(etiqueta_seccion_sel, "")
+
+    estados_cuenta = {
+        "Listas para publicar": "listas",
+        "Todas": "todas",
+        "Solo con sesión": "sesion",
+        "Pausadas": "pausadas",
+        "En verificación": "verificacion",
+    }
+    etiqueta_estado_sel = st.radio(
+        "Estado",
+        list(estados_cuenta),
+        horizontal=True,
+        key=f"{PREFIX}_filtro_estado",
+        help=(
+            "«Listas para publicar» excluye pausadas, en verificación y sin "
+            "sesión. El backend también las omite en la campaña."
+        ),
+    )
+    estado_sel = estados_cuenta.get(etiqueta_estado_sel, "listas")
+
+    busqueda = st.text_input(
+        "Buscar cuenta",
+        placeholder="@usuario o nombre",
+        key=f"{PREFIX}_buscar_cuenta",
+        help="Escribe parte del @usuario o del nombre para acotar la lista.",
+    )
+
+    orden_secciones = {
+        codigo: indice for indice, (codigo, _) in enumerate(SECCIONES_CUENTAS)
+    }
+    visibles = _filtrar_cuentas_local(
+        filas,
+        seccion=seccion_sel,
+        texto=busqueda,
+        estado=estado_sel,
+    )
+    visibles = sorted(
+        visibles,
+        key=lambda fila: (
+            orden_secciones.get(str(fila.get("seccion") or "").upper(), 99),
+            str(fila.get("usuario") or ""),
+        ),
+    )
+    st.caption(f"Cuentas que coinciden con los filtros: **{len(visibles)}**")
+    if visibles:
+        with st.expander(
+            f"Ver cuentas filtradas ({len(visibles)})", expanded=False
+        ):
+            st.dataframe(
+                [
+                    {
+                        "Cuenta": fila.get("etiqueta") or f"@{fila.get('usuario')}",
+                        "Sección": _nombre_seccion_cuenta(
+                            fila.get("seccion") or ""
+                        ),
+                        "Tier": _tier_etiqueta_cuenta(fila.get("tier") or ""),
+                        "Estado": _estado_cuenta_fila(fila),
+                    }
+                    for fila in visibles
+                ],
+                hide_index=True,
+                use_container_width=True,
+            )
+    else:
+        if seccion_sel:
+            st.caption(
+                f"No hay cuentas en {_nombre_seccion_cuenta(seccion_sel)} "
+                "con este estado/búsqueda. Asígnalas en Cuentas → Secciones."
+            )
+        else:
+            st.caption("No hay cuentas con esos filtros.")
+
+    # --- Selección final (todas las opciones; los filtros ayudan a elegir) ---
+    filas_ordenadas = sorted(
+        filas,
+        key=lambda fila: (
+            orden_secciones.get(str(fila.get("seccion") or "").upper(), 99),
+            str(fila.get("usuario") or ""),
+        ),
+    )
     mapa = {
         fila["etiqueta"]: fila["usuario"]
-        for fila in filas
+        for fila in filas_ordenadas
         if fila.get("etiqueta") and fila.get("usuario")
     }
     etiquetas = list(mapa)
-    seleccion = st.multiselect(
-        "Cuentas Tier 1 (sin límite)",
-        etiquetas,
-        default=_defaults_cuentas(filas, maximo=tope_cuentas),
-        key=f"{PREFIX}_cuentas",
-        help=(
-            "Solo aparecen cuentas Tier 1 activas. Puedes seleccionar toda la "
-            "flota: de 1 a 3 navegadores cambian de sesión con las cookies de "
-            "cada cuenta."
-        ),
+    seccion_por_etiqueta = {
+        fila["etiqueta"]: str(fila.get("seccion") or "")
+        for fila in filas_ordenadas
+        if fila.get("etiqueta")
+    }
+    fila_por_etiqueta = {
+        fila["etiqueta"]: fila
+        for fila in filas_ordenadas
+        if fila.get("etiqueta")
+    }
+    etiquetas_visibles = [
+        str(fila.get("etiqueta") or "")
+        for fila in visibles
+        if str(fila.get("etiqueta") or "")
+    ]
+    clave_seleccion = f"{PREFIX}_cuentas"
+    actuales = st.session_state.get(clave_seleccion)
+    if actuales is None:
+        actuales = _defaults_cuentas(filas, maximo=tope_cuentas)
+    actuales = [etiqueta for etiqueta in actuales if etiqueta in mapa]
+    st.session_state[clave_seleccion] = list(actuales)
+
+    st.caption(
+        "Filtra arriba y usa **Reemplazar** para quedarte solo con las "
+        "visibles, o **Sumar visibles** para añadirlas a la selección actual."
     )
+    col_sel_1, col_sel_2, col_sel_3, col_sel_4 = st.columns(4)
+    with col_sel_1:
+        if st.button(
+            "Sumar visibles",
+            key=f"{PREFIX}_sel_sumar",
+            use_container_width=True,
+            disabled=not etiquetas_visibles,
+            help="Añade a la selección actual las cuentas filtradas.",
+        ):
+            st.session_state[clave_seleccion] = _aplicar_accion_seleccion(
+                actuales, etiquetas_visibles, "sumar"
+            )
+    with col_sel_2:
+        if st.button(
+            "Reemplazar",
+            key=f"{PREFIX}_sel_reemplazar",
+            use_container_width=True,
+            disabled=not etiquetas_visibles,
+            help="Deja seleccionadas SOLO las cuentas filtradas.",
+        ):
+            st.session_state[clave_seleccion] = _aplicar_accion_seleccion(
+                actuales, etiquetas_visibles, "reemplazar"
+            )
+    with col_sel_3:
+        if st.button(
+            "Quitar visibles",
+            key=f"{PREFIX}_sel_quitar",
+            use_container_width=True,
+            disabled=not etiquetas_visibles,
+            help="Quita de la selección las cuentas filtradas.",
+        ):
+            st.session_state[clave_seleccion] = _aplicar_accion_seleccion(
+                actuales, etiquetas_visibles, "quitar"
+            )
+    with col_sel_4:
+        if st.button(
+            "Limpiar",
+            key=f"{PREFIX}_sel_limpiar",
+            use_container_width=True,
+            help="Vacía la selección para elegir desde cero.",
+        ):
+            st.session_state[clave_seleccion] = _aplicar_accion_seleccion(
+                actuales, etiquetas_visibles, "limpiar"
+            )
+
+    with st.expander(
+        f"Ajustar selección cuenta por cuenta ({len(actuales)} de {len(etiquetas)})",
+        expanded=False,
+    ):
+        seleccion = st.multiselect(
+            "Cuentas elegibles (sin límite)",
+            etiquetas,
+            key=clave_seleccion,
+            format_func=lambda etiqueta: (
+                f"{etiqueta} · {_nombre_seccion_cuenta(seccion_por_etiqueta.get(etiqueta, ''))}"
+            ),
+            help=(
+                "Aparecen todas las cuentas Twitter activas. El backend adapta "
+                "el rol al tier de cada una (Tier 1/sin tier: posts y citas; "
+                "Tier 2: citas; Tier 3: RT). Puedes seleccionar toda la flota: "
+                "de 1 a 3 navegadores cambian de sesión con las cookies de "
+                "cada cuenta."
+            ),
+        )
     usuarios_sel = [mapa[etiqueta] for etiqueta in seleccion if etiqueta in mapa]
     st.caption(f"Seleccionadas: **{len(usuarios_sel)}**")
+    if usuarios_sel:
+        conteo_sel = {}
+        for etiqueta in seleccion:
+            codigo = str(
+                (fila_por_etiqueta.get(etiqueta) or {}).get("seccion") or ""
+            ).upper()
+            conteo_sel[codigo] = conteo_sel.get(codigo, 0) + 1
+        partes_sel = [
+            f"{_nombre_seccion_cuenta(codigo)} {cantidad}"
+            for codigo, cantidad in (
+                (codigo, conteo_sel.get(codigo, 0))
+                for codigo, _ in SECCIONES_CUENTAS
+            )
+            if cantidad
+        ]
+        if partes_sel:
+            st.caption("Selección por sección: " + " · ".join(partes_sel))
+
     # Aviso informativo: la activacion ya omite las cuentas en verificacion
     # (core.verificacion); no cambia nada de esta pagina.
     aviso_verificacion()
@@ -1626,19 +2013,20 @@ def _formulario(filas: list) -> None:
         )
     st.caption(
         f"⚡ Plan: **{acciones} por cuenta** · **{len(usuarios_sel)}** "
-        "seleccionadas. 10 = 5 posts + 5 citas (límite por hora); 49 = tope "
-        "diario (25 posts + 24 citas, más agresivo). El plan se reparte en la "
-        "ventana; con la pausa de 2s se ejecuta lo antes posible y el enlace "
-        "de cada publicación se captura al instante."
+        "seleccionadas (cada cuenta con los roles de su tier). En Tier 1 / sin "
+        "tier: 10 = 5 posts + 5 citas (límite por hora); 49 = tope diario. El "
+        "plan se reparte en la ventana; con la pausa de 2s se ejecuta lo antes "
+        "posible y el enlace de cada publicación se captura al instante."
     )
-    if usuarios_sel and not any(
-        fila.get("tiene_sesion")
-        for fila in filas
-        if fila.get("usuario") in set(usuarios_sel)
-    ):
+    seleccionadas_filas = [
+        fila for fila in filas if fila.get("usuario") in set(usuarios_sel)
+    ]
+    no_listas = [fila for fila in seleccionadas_filas if not fila.get("apta")]
+    if no_listas:
         st.warning(
-            "⚠️ Ninguna de las cuentas seleccionadas tiene sesión guardada "
-            "(auth_token/cookies): el backend las omitirá sin abrir Chrome."
+            f"⚠️ {len(no_listas)} cuenta(s) seleccionadas no están listas "
+            "para publicar (sin sesión, pausadas o en verificación): el "
+            "backend las omitirá."
         )
 
     st.markdown("#### 🌐 Red y datos")
@@ -1680,9 +2068,10 @@ def _formulario(filas: list) -> None:
 
     st.info(PANEL_INFO)
     st.caption(
-        "🛡️ Solo Tier 1, proxies opcionales, Chrome visible y de 1 a 3 "
-        "navegadores que cambian de cuenta con cookies. El tope diario cuenta "
-        "las acciones exitosas de las últimas 24 h por cuenta."
+        "🛡️ Todas las cuentas activas (cada una con los roles de su tier), "
+        "proxies opcionales, Chrome visible y de 1 a 3 navegadores que cambian "
+        "de cuenta con cookies. El tope diario cuenta las acciones exitosas de "
+        "las últimas 24 h por cuenta."
     )
 
     if st.button(
@@ -1737,7 +2126,7 @@ def _en_contenedor() -> bool:
 def render(usuario: dict):
     """Pagina "🖥️ LOCAL (FLOTA)": campaña con Chrome visible."""
     cabecera(
-        "🖥️ LOCAL (FLOTA)",
+        "Local (flota)",
         "Chrome visible en tu computadora: posts con imagen + citas",
     )
     st.info(PANEL_INFO)
@@ -1762,8 +2151,8 @@ def render(usuario: dict):
     filas = _cargar_cuentas_tier1()
     if not filas:
         st.warning(
-            "No hay cuentas Twitter activas de **Tier 1**. Asigna el Tier en "
-            "«🗂️ Cuentas: Perfiles, Secciones & Nombres» → «🏅 Tiers»."
+            "No hay cuentas Twitter activas elegibles. Revisa «🗂️ Cuentas: "
+            "Perfiles, Secciones & Nombres»."
         )
         return
     _formulario(filas)

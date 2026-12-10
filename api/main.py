@@ -15,6 +15,7 @@ envían ``?plataforma=mac-arm64`` o ``mac-intel``.
 - ``GET  /v1/perfil``           mismo payload sin contraseñas (token Bearer)
 - ``POST /v1/estado``           comprueba que el token/usuario siguen vigentes
 - ``GET  /v1/imagenes/{nombre}`` imagen de campaña: BD primero, archivo como fallback
+- ``POST /v1/cuentas/suspender`` marca cuentas suspendidas por X (Bearer)
 - ``POST /v1/chat/completions`` proxy OpenAI con la key real del servidor
 - ``POST /v1/evento``           auditoría opcional del cliente
 
@@ -81,7 +82,11 @@ from api.deps import (  # noqa: E402
     registrar_intento_fallido,
     verificar_rate_limit,
 )
-from api.schemas import EventoRequest, LoginRequest  # noqa: E402
+from api.schemas import (  # noqa: E402
+    EventoRequest,
+    LoginRequest,
+    SuspenderCuentasRequest,
+)
 
 # ---------------------------------------------------------------------------
 # Constantes del contrato
@@ -199,6 +204,17 @@ def _normalizar_plataforma(plataforma: Any) -> str:
     return texto or "windows"
 
 
+def _es_app_branding(app: Any) -> bool:
+    """True si el query param ``app`` pide el ejecutable MWX BRANDING.
+
+    Acepta ``branding``, ``mwx-branding`` y ``mwx_branding`` (mayúsculas,
+    espacios y guiones bajos incluidos). Cualquier otro valor -> False (MWX
+    APP, comportamiento histórico). Nunca lanza.
+    """
+    texto = _texto(app).strip().lower().replace("_", "-").replace(" ", "")
+    return "branding" in texto
+
+
 def _imagen_payload(item: Any) -> Optional[dict]:
     """Normaliza una imagen de `AppConfig.imagenes` al contrato de respuesta."""
     if isinstance(item, dict):
@@ -275,19 +291,69 @@ def _cuenta_payload(cuenta: Cuenta, incluir_password: bool) -> dict:
         "auth_token": _texto(cuenta.auth_token),
         "cookies_json": _texto(cuenta.cookies_json),
         "user_agent": _texto(cuenta.user_agent),
+        "activa": bool(cuenta.activa),
+        "status": _texto(cuenta.status),
+        "pausada_activacion": bool(
+            getattr(cuenta, "pausada_activacion", False)
+        ),
+        "verificacion_pendiente": bool(
+            getattr(cuenta, "verificacion_pendiente", False)
+        ),
     }
     if incluir_password:
         datos["password"] = _texto(cuenta.password)
     return datos
 
 
-def _cuentas_del_usuario(db, usuario_id: int) -> list[Cuenta]:
-    """Cuentas asignadas: solo twitter y activas (orden estable por usuario)."""
+def _usuarios_branding() -> set[str]:
+    """Usernames con acceso a TODA la flota de Twitter (`MWX_BRANDING_USERS`).
+
+    Variable CSV: se ignoran vacíos/espacios y no distingue mayúsculas. Nunca
+    lanza (sin variable devuelve un conjunto vacío).
+    """
+    crudo = os.environ.get("MWX_BRANDING_USERS", "") or ""
+    return {
+        parte.strip().lower()
+        for parte in str(crudo).split(",")
+        if parte and parte.strip()
+    }
+
+
+def _es_usuario_branding(usuario) -> bool:
+    """True si el username (texto u ORM) está en `MWX_BRANDING_USERS`."""
+    username = _texto(getattr(usuario, "username", usuario)).strip().lower()
+    return bool(username) and username in _usuarios_branding()
+
+
+def _cuentas_del_usuario(
+    db, usuario, incluir_inactivas: bool = False
+) -> list[Cuenta]:
+    """Cuentas visibles para el usuario.
+
+    Usuarios de branding (`MWX_BRANDING_USERS`) reciben TODA la flota de
+    Twitter (activas y, con ``incluir_inactivas``, también las inactivas).
+    Los demás conservan EXACTO el comportamiento anterior: solo las asignadas
+    por `AppAsignacion`, twitter y activas (`incluir_inactivas` se ignora).
+    """
+    if _es_usuario_branding(usuario):
+        consulta = select(Cuenta).where(Cuenta.plataforma == "twitter")
+        if not incluir_inactivas:
+            consulta = consulta.where(Cuenta.activa.is_(True))
+        filas = db.execute(
+            consulta.order_by(func.lower(Cuenta.usuario).asc())
+        )
+        return list(filas.scalars().all())
+
+    usuario_id = (
+        int(getattr(usuario, "id"))
+        if hasattr(usuario, "id")
+        else int(usuario)
+    )
     filas = db.execute(
         select(Cuenta)
         .join(AppAsignacion, AppAsignacion.cuenta_id == Cuenta.id)
         .where(
-            AppAsignacion.usuario_id == int(usuario_id),
+            AppAsignacion.usuario_id == usuario_id,
             Cuenta.plataforma == "twitter",
             Cuenta.activa.is_(True),
         )
@@ -296,7 +362,12 @@ def _cuentas_del_usuario(db, usuario_id: int) -> list[Cuenta]:
     return list(filas.scalars().all())
 
 
-def _payload_sesion(db, usuario: AppUsuario, incluir_password: bool) -> dict:
+def _payload_sesion(
+    db,
+    usuario: AppUsuario,
+    incluir_password: bool,
+    incluir_inactivas: bool = False,
+) -> dict:
     """Cuerpo completo de login/perfil (misma forma en ambos)."""
     config = (
         db.execute(select(AppConfig).where(AppConfig.usuario_id == int(usuario.id)))
@@ -311,7 +382,9 @@ def _payload_sesion(db, usuario: AppUsuario, incluir_password: bool) -> dict:
         "campana": _campana_payload(config),
         "cuentas": [
             _cuenta_payload(cuenta, incluir_password)
-            for cuenta in _cuentas_del_usuario(db, usuario.id)
+            for cuenta in _cuentas_del_usuario(
+                db, usuario, incluir_inactivas=incluir_inactivas
+            )
         ],
     }
 
@@ -352,7 +425,11 @@ def health():
 
 
 @app.get("/v1/app/version")
-def app_version(plataforma: str = "windows", db=Depends(get_db)):
+def app_version(
+    plataforma: str = "windows",
+    db=Depends(get_db),
+    app: str = "",
+):
     """Último release publicado del ejecutable (público, sin Bearer).
 
     Query param ``plataforma`` (default ``windows``): los clientes Windows NO
@@ -360,12 +437,20 @@ def app_version(plataforma: str = "windows", db=Depends(get_db)):
     acepta ``mac`` y ``mac_arm64``/``mac_intel``). ``all`` devuelve el último
     global.
 
+    Query param ``app`` (al final, default ``""``): ``branding`` (o
+    ``mwx-branding``/``mwx_branding``) devuelve el último release de MWX
+    BRANDING e ignora ``plataforma``; cualquier otro valor conserva el
+    comportamiento histórico de MWX APP.
+
     Responde metadatos SIN cargar el ``contenido`` del ZIP (que puede pesar
-    decenas de MB). Si no hay releases de esa plataforma devuelve 200
+    decenas de MB). Si no hay releases de esa plataforma/app devuelve 200
     ``{"ok": True, "disponible": False, "version": ""}``. El cliente compara
     ``version`` con la suya para decidir si debe actualizarse antes del login.
     """
-    datos = app_releases.ultimo_release(_normalizar_plataforma(plataforma))
+    if _es_app_branding(app):
+        datos = app_releases.ultimo_release("branding")
+    else:
+        datos = app_releases.ultimo_release(_normalizar_plataforma(plataforma))
     if not datos.get("disponible"):
         return {"ok": True, "disponible": False, "version": ""}
     return {
@@ -386,13 +471,21 @@ def app_descargar(
     version: str = "",
     plataforma: str = "windows",
     db=Depends(get_db),
+    app: str = "",
 ):
     """Descarga el ZIP de un release (público, sin Bearer).
 
     ``?version=`` vacío devuelve el release más reciente DE ``plataforma``
     (default ``windows``: el .exe Windows no envía el parámetro; macOS envía
     ``mac-arm64``/``mac-intel``). Una ``version`` explícita manda y la
-    plataforma se ignora (la versión ya es única e incluye el sufijo).
+    plataforma/app se ignoran (la versión ya es única e incluye el sufijo o el
+    prefijo ``branding-``).
+
+    Query param ``app`` (al final, default ``""``): con ``version`` vacía,
+    ``branding`` (o ``mwx-branding``/``mwx_branding``) descarga el último ZIP
+    de MWX BRANDING (``leer_release("", "branding")``); cualquier otro valor
+    conserva el comportamiento histórico. Con ``version`` explícita se ignora
+    ``app`` igual que ``plataforma``.
 
     Responde 200 con ``application/zip`` y ``Content-Disposition: attachment``;
     404 uniforme ``{"ok": false, "error": "actualización no disponible"}`` si no
@@ -401,6 +494,8 @@ def app_descargar(
     version_txt = _texto(version).strip()
     if version_txt:
         datos = app_releases.leer_release(version_txt)
+    elif _es_app_branding(app):
+        datos = app_releases.leer_release("", "branding")
     else:
         datos = app_releases.leer_release(
             "", _normalizar_plataforma(plataforma)
@@ -411,10 +506,19 @@ def app_descargar(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="actualización no disponible",
         )
-    nombre = (
-        _texto(datos.get("filename"))
-        or f"MWX-APP-{_texto(datos.get('version')) or 'release'}.zip"
+    es_branding = _es_app_branding(app) or (
+        app_releases.plataforma_de_version(datos.get("version")) == "branding"
     )
+    if es_branding:
+        version_zip = _texto(datos.get("version"))
+        if version_zip.startswith("branding-"):
+            version_zip = version_zip[len("branding-"):]
+        nombre_por_defecto = f"MWX-BRANDING-{version_zip or 'release'}.zip"
+    else:
+        nombre_por_defecto = (
+            f"MWX-APP-{_texto(datos.get('version')) or 'release'}.zip"
+        )
+    nombre = _texto(datos.get("filename")) or nombre_por_defecto
     nombre = nombre.replace('"', "").replace("\r", "").replace("\n", "")[:200]
     return Response(
         content=contenido,
@@ -498,6 +602,7 @@ def login(datos: LoginRequest, request: Request, db=Depends(get_db)):
 
 @app.get("/v1/perfil")
 def obtener_perfil(
+    incluir_inactivas: bool = False,
     usuario: AppUsuario = Depends(obtener_usuario_actual),
     db=Depends(get_db),
 ):
@@ -507,8 +612,17 @@ def obtener_perfil(
     activo y ``token_version`` (401/403 con mensajes claros si ya no vale).
     Incluye los secretos de operación necesarios: ``totp_secret``,
     ``auth_token``, ``cookies_json`` y ``user_agent``.
+
+    ``incluir_inactivas`` SOLO aplica a usuarios de branding
+    (`MWX_BRANDING_USERS`); para el resto se ignora y siguen viendo solo sus
+    cuentas asignadas y activas.
     """
-    cuerpo = _payload_sesion(db, usuario, incluir_password=False)
+    cuerpo = _payload_sesion(
+        db,
+        usuario,
+        incluir_password=False,
+        incluir_inactivas=bool(incluir_inactivas),
+    )
     return {"ok": True, **cuerpo}
 
 
@@ -520,6 +634,78 @@ def estado_sesion(usuario: AppUsuario = Depends(obtener_usuario_actual)):
     vencido/revocado y 403 si el usuario fue desactivado.
     """
     return {"ok": True, "activo": True, "nombre": _texto(usuario.nombre)}
+
+
+@app.post("/v1/cuentas/suspender")
+def suspender_cuentas(
+    datos: SuspenderCuentasRequest,
+    usuario: AppUsuario = Depends(obtener_usuario_actual),
+    db=Depends(get_db),
+):
+    """ELIMINA cuentas visibles que X confirmo como suspendidas (Bearer).
+
+    Body ``{"usuarios": [...], "motivo": "..."}``. Los usernames se normalizan
+    (sin ``@``/espacios, minúsculas y sin duplicados) y solo se borran las
+    cuentas que el usuario puede ver con
+    ``_cuentas_del_usuario(incluir_inactivas=True)``: los usuarios de branding
+    ven toda la flota de Twitter; el resto, sus asignadas activas. Se borran
+    tambien sus filas de ``AppAsignacion`` para no dejar FKs huerfanas.
+
+    200 ``{"ok": true, "eliminadas": N, "actualizadas": N, "usuarios": [...]}``;
+    500 uniforme si la BD falla. No devuelve datos sensibles.
+    """
+    solicitados = set()
+    for valor in datos.usuarios or []:
+        texto = _texto(valor).strip().lstrip("@").strip().lower()
+        if texto:
+            solicitados.add(texto)
+
+    visibles = _cuentas_del_usuario(db, usuario, incluir_inactivas=True)
+    encontradas = [
+        cuenta
+        for cuenta in visibles
+        if _texto(cuenta.usuario).strip().lower() in solicitados
+    ]
+    eliminadas = [_texto(cuenta.usuario) for cuenta in encontradas]
+    if not encontradas:
+        return {
+            "ok": True,
+            "eliminadas": 0,
+            "actualizadas": 0,
+            "usuarios": [],
+        }
+
+    try:
+        ids = [
+            int(cuenta.id)
+            for cuenta in encontradas
+            if getattr(cuenta, "id", None) is not None
+        ]
+        if ids:
+            db.query(AppAsignacion).filter(
+                AppAsignacion.cuenta_id.in_(ids)
+            ).delete(synchronize_session=False)
+            db.query(Cuenta).filter(Cuenta.id.in_(ids)).delete(
+                synchronize_session=False
+            )
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="no se pudieron eliminar las cuentas",
+        )
+    logger.warning(
+        "Cuentas eliminadas por suspension: %s (%s)",
+        len(eliminadas),
+        _texto(datos.motivo)[:200],
+    )
+    return {
+        "ok": True,
+        "eliminadas": len(eliminadas),
+        "actualizadas": len(eliminadas),
+        "usuarios": eliminadas,
+    }
 
 
 @app.get("/v1/imagenes/{nombre:path}")

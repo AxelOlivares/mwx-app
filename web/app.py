@@ -12,8 +12,7 @@ from web.auth import (
     verificar_login_web,
     verificar_token_sesion,
 )
-from web.ui import inyectar_css, cabecera
-from web.effects import inyectar_efectos
+from web.ui import inyectar_css
 from web.sidebar import render_sidebar
 
 # Configuración de la página
@@ -117,6 +116,47 @@ CATEGORIAS = [
 # Operación que se abre al entrar sin `?op=` (landing histórica del dashboard).
 OPERACION_POR_DEFECTO = "🚨 Alertas"
 
+# Etiquetas cortas y legibles para las píldoras de operación. Las claves
+# reales NO cambian (dispatch, `?op=` y `web_nav_selector` siguen usándolas).
+ETIQUETAS_OPERACION = {
+    "📰 Posts / Mantenimientos": "Publicar",
+    "⏰ Reparto por Hora": "Reparto por hora",
+    "📅 Calendario: Programación": "Calendario",
+    "🖼️ Multimedia": "Multimedia",
+    "⚡ RTS / Activaciones": "RT y activaciones",
+    "🎯 Activación Masiva": "Activación masiva",
+    "✍️ Actividad": "Actividad",
+    "🖥️ Local (flota)": "Local",
+    "❤️ Influencia: Likes": "Likes",
+    "🚩 Reportar Posts": "Reportar",
+    "🚨 Alertas": "Alertas",
+    "💬 Crisis: Respuestas": "Crisis",
+    "👥 Grupos: Reciprocidad": "Grupos",
+    "📋 Resúmenes Ejecutivos": "Resúmenes",
+    "✍️ Change.org: Reportes": "Change.org",
+    "📊 Reportes": "Reportes",
+    "📈 Monitor: Actividad": "Monitor",
+    "👑 Admin: Usuarios": "Usuarios web",
+    "📲 MWX APP: Usuarios y Acceso": "MWX APP",
+    "🛒 JAP: Comprar Engagement": "JAP",
+    "🗂️ Cuentas: Perfiles, Secciones & Nombres": "Cuentas",
+}
+
+
+ETIQUETAS_INVERSAS = {etiqueta: op for op, etiqueta in ETIQUETAS_OPERACION.items()}
+
+
+def _etiqueta_operacion(operacion: str) -> str:
+    return ETIQUETAS_OPERACION.get(operacion, operacion)
+
+
+def _etiqueta_categoria(nombre: str) -> str:
+    """Categoría sin el emoji inicial, en sentence case."""
+    partes = str(nombre or "").strip().split(" ", 1)
+    if len(partes) == 2 and partes[0] and not partes[0][0].isalnum():
+        return partes[1].strip()
+    return str(nombre or "").strip()
+
 
 def _leer_query_param(nombre: str):
     """Devuelve el valor del query param `nombre` (o None)."""
@@ -189,21 +229,6 @@ def _sincronizar_op_en_url(seleccion: str):
         pass
 
 
-def _on_cambio_operacion():
-    """Callback del selectbox: persiste la operación en URL + session_state
-    y limpia `?tab=` al salir de Cuentas (la pestaña solo aplica ahí)."""
-    try:
-        seleccion = st.session_state.get("web_nav_selector")
-        if not seleccion:
-            return
-        st.session_state["operacion_actual"] = seleccion
-        st.query_params["op"] = seleccion
-        if not str(seleccion).startswith("🗂️") and "tab" in st.query_params:
-            del st.query_params["tab"]
-    except Exception:
-        pass
-
-
 def _guardar_token_sesion(usuario: dict):
     """Escribe el token firmado en el query param `s` para que una recarga
     del navegador o una reconexion del WebSocket no boten al login."""
@@ -229,26 +254,66 @@ def _recuperar_sesion() -> bool:
 
 
 def _login():
-    cabecera("MWX.app", "Acceso al Sistema de Comunicación Estratégica")
-    st.markdown("#### Iniciar sesión")
-    
-    with st.form("login_form_web"):
-        username = st.text_input("Usuario")
-        password = st.text_input("Contraseña", type="password")
-        submitted = st.form_submit_button("Entrar", type="primary", use_container_width=True)
-    
-    if submitted:
-        if not username or not password:
-            st.error("Usuario y contraseña obligatorios")
-            return
-        usuario = verificar_login_web(username, password)
-        if usuario:
-            st.session_state["web_autenticado"] = True
-            st.session_state["web_usuario"] = usuario
-            _guardar_token_sesion(usuario)
-            st.rerun()
-        else:
-            st.error("Credenciales inválidas")
+    st.markdown('<div class="mw-auth-spacer"></div>', unsafe_allow_html=True)
+    _, centro, _ = st.columns([1, 1.15, 1])
+    with centro:
+        st.markdown(
+            """
+            <div class="mw-auth-brand">
+                <div class="mw-brand__mark" aria-hidden="true">M</div>
+                <div>
+                    <div class="mw-brand__name">MWX</div>
+                    <div class="mw-brand__sub">Centro de operaciones</div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        with st.container(key="login_card"):
+            st.markdown(
+                '<div class="mw-auth-title">Iniciar sesión</div>',
+                unsafe_allow_html=True,
+            )
+            st.caption("Acceso para el equipo de MW Group.")
+
+            with st.form("login_form_web"):
+                username = st.text_input(
+                    "Usuario",
+                    placeholder="Tu usuario",
+                    help="El usuario que te asignó el administrador.",
+                )
+                password = st.text_input(
+                    "Contraseña",
+                    type="password",
+                    placeholder="Tu contraseña",
+                    help="Si no la recuerdas, pide a un administrador que la restablezca.",
+                )
+                submitted = st.form_submit_button(
+                    "Entrar", type="primary", use_container_width=True
+                )
+
+            if submitted:
+                if not username.strip() or not password:
+                    st.error("Escribe tu usuario y contraseña para continuar.")
+                    return
+                usuario = verificar_login_web(username.strip(), password)
+                if usuario:
+                    st.session_state["web_autenticado"] = True
+                    st.session_state["web_usuario"] = usuario
+                    _guardar_token_sesion(usuario)
+                    st.rerun()
+                else:
+                    st.error(
+                        "No pudimos iniciar sesión. Revisa el usuario y la "
+                        "contraseña e inténtalo de nuevo."
+                    )
+
+            st.markdown(
+                '<p class="mw-auth-help">¿No tienes acceso? Pide a un '
+                "administrador que cree tu usuario.</p>",
+                unsafe_allow_html=True,
+            )
 
 
 def main():
@@ -265,9 +330,6 @@ def main():
     if not _leer_token_query_params():
         _guardar_token_sesion(usuario)
     
-    with st.sidebar:
-        render_sidebar(usuario)
-    
     categorias = _categorias_para(usuario["rol"])
     mapa_categorias = dict(categorias)
     opciones = [op for _, ops in categorias for op in ops]
@@ -279,58 +341,88 @@ def main():
         return _categoria_de(op, categorias)
 
     # --- Navegación persistente (?op= + session_state) ---
-    # Recarga del navegador -> session_state vacío -> se restaura desde ?op=.
-    # st.rerun() normal -> los selectboxes conservan su valor y ?op= solo se
-    # re-sincroniza. Nunca se vuelve a Alertas salvo que no haya ni estado
-    # ni query param válido.
+    # Se resuelve ANTES del sidebar para que los accesos rápidos conozcan la
+    # operación activa y no repitan el acceso a la página actual.
     if "web_nav_selector" not in st.session_state:
         st.session_state["web_nav_selector"] = (
             _op_desde_query_param(opciones) or default_op
         )
-    # Sesiones viejas o cambio de rol: si la operación guardada ya no es
-    # visible (p.ej. un operador con la operación Cuentas de un admin) se cae
-    # a la operación por defecto.
     if st.session_state["web_nav_selector"] not in opciones:
         st.session_state["web_nav_selector"] = default_op
-    # La categoría se deriva de la operación activa; el selectbox de categoría
-    # la actualiza al cambiarla.
-    if st.session_state.get("web_nav_categoria") not in mapa_categorias:
-        st.session_state["web_nav_categoria"] = _categoria_de_op(
-            st.session_state["web_nav_selector"]
+
+    with st.sidebar:
+        render_sidebar(usuario)
+
+    etiquetas_por_categoria = {
+        nombre: [_etiqueta_operacion(op) for op in operaciones]
+        for nombre, operaciones in categorias
+    }
+    categoria_por_etiqueta = {
+        _etiqueta_categoria(nombre): nombre for nombre, _ in categorias
+    }
+
+    # Si la operación cambió fuera de las píldoras (deep-link o accesos
+    # rápidos del sidebar), la categoría se recalcula. Al pulsar una píldora
+    # el selector todavía no cambió, así que no se pisa la selección.
+    actual = st.session_state["web_nav_selector"]
+    ultima = st.session_state.get("web_nav_ultima_op")
+    cambio_externo = ultima is not None and actual != ultima
+    if cambio_externo:
+        st.session_state["web_nav_categoria"] = _etiqueta_categoria(
+            _categoria_de_op(actual)
         )
 
-    # --- Barra de estado en vivo (reloj + indicador "en línea") ---
-    # Se inyecta UNA vez por render: un iframe autónomo que no puede tocar el
-    # DOM de Streamlit ni romper la navegación.
-    inyectar_efectos()
-    st.write("")  # separación sutil entre la barra y la navegación
+    # Migra sesiones viejas que guardaban la categoría con emoji.
+    categoria_guardada = st.session_state.get("web_nav_categoria")
+    if categoria_guardada in mapa_categorias:
+        categoria_guardada = _etiqueta_categoria(categoria_guardada)
+    if categoria_guardada not in categoria_por_etiqueta:
+        categoria_guardada = _etiqueta_categoria(_categoria_de_op(actual))
+    st.session_state["web_nav_categoria"] = categoria_guardada
 
-    # --- Navegación visual (píldoras de categoría + select de operación) ---
-    # La categoría se muestra como píldoras (`st.segmented_control`) en lugar
-    # de un selectbox: más visual e inmediato. La operación sigue siendo un
-    # selectbox (sus etiquetas son largas). La persistencia `?op=`/`?tab=` y
-    # el `on_change` se mantienen intactos (mismas claves de session_state).
-    st.markdown("##### 🧭 Navegación")
-    categoria = st.segmented_control(
+    categoria_etiqueta = st.segmented_control(
         "Categoría",
-        list(mapa_categorias),
+        list(categoria_por_etiqueta),
         key="web_nav_categoria",
         selection_mode="single",
         label_visibility="collapsed",
     )
-    opciones_categoria = mapa_categorias.get(categoria) or opciones
-    if st.session_state.get("web_nav_selector") not in opciones_categoria:
-        # Cambió la categoría: abrir la primera operación de la nueva. Se
-        # escribe ANTES de instanciar el selectbox de operación, así el widget
-        # la toma como valor válido (sin "value not in options").
-        st.session_state["web_nav_selector"] = opciones_categoria[0]
-    seleccion = st.selectbox(
-        "📍 SELECCIONA LA OPERACIÓN:",
-        opciones_categoria,
-        key="web_nav_selector",
-        on_change=_on_cambio_operacion,
+    categoria = categoria_por_etiqueta.get(
+        categoria_etiqueta or categoria_guardada,
+        _categoria_de_op(actual),
     )
+    opciones_categoria = mapa_categorias[categoria]
+
+    # Operaciones como píldoras. Se usa una clave por categoría para no
+    # mezclar opciones al cambiar de categoría; `web_nav_selector` sigue
+    # siendo la fuente de verdad para `?op=` y los contratos existentes.
+    pills_key = f"web_nav_pills::{categoria}"
+    actual = st.session_state["web_nav_selector"]
+    if actual not in opciones_categoria:
+        # Cambió la categoría: abrir la primera operación de la nueva.
+        actual = opciones_categoria[0]
+        st.session_state["web_nav_selector"] = actual
+        st.session_state[pills_key] = _etiqueta_operacion(actual)
+    elif cambio_externo or st.session_state.get(pills_key) is None:
+        # La operación vino de fuera (sidebar/URL): sincroniza la píldora.
+        st.session_state[pills_key] = _etiqueta_operacion(actual)
+
+    etiqueta_seleccionada = st.pills(
+        "Operación",
+        etiquetas_por_categoria[categoria],
+        key=pills_key,
+        selection_mode="single",
+        label_visibility="collapsed",
+    )
+    if etiqueta_seleccionada:
+        operacion_seleccionada = ETIQUETAS_INVERSAS.get(etiqueta_seleccionada)
+        if operacion_seleccionada in opciones_categoria:
+            st.session_state["web_nav_selector"] = operacion_seleccionada
+
+    seleccion = st.session_state["web_nav_selector"]
     st.session_state["operacion_actual"] = seleccion
+    st.session_state["web_nav_ultima_op"] = seleccion
+    st.session_state["web_contexto"] = categoria
     _sincronizar_op_en_url(seleccion)
 
     if not seleccion.startswith("🗂️"):
@@ -340,8 +432,6 @@ def main():
                 del st.query_params["tab"]
         except Exception:
             pass
-    
-    st.markdown("---")
     
     if seleccion.startswith("📰"):
         from web.operaciones.posts import render

@@ -10,19 +10,71 @@ from core.config import settings
 
 WEB_USERS_FILE = Path(__file__).parent.parent / "data" / "web_users.json"
 
+# Usuario de acceso administrativo. Configurable por env para que el deploy use
+# las mismas credenciales aunque data/web_users.json (gitignored) no viaje.
+WEB_ADMIN_USER_DEFAULT = "Webigma"
+WEB_ADMIN_PASSWORD_DEFAULT = "WebiEnigma"
+
 
 def _hash_password(password: str) -> str:
     return hashlib.sha256(password.encode()).hexdigest()
 
 
+def _admin_user() -> str:
+    return (
+        os.getenv("WEB_ADMIN_USER", WEB_ADMIN_USER_DEFAULT) or WEB_ADMIN_USER_DEFAULT
+    ).strip() or WEB_ADMIN_USER_DEFAULT
+
+
+def _admin_password() -> str:
+    return os.getenv("WEB_ADMIN_PASSWORD", WEB_ADMIN_PASSWORD_DEFAULT)
+
+
+def _es_admin_inseguro(username: str, datos: dict) -> bool:
+    """True para el usuario de fabrica admin/admin (se descarta al cargar)."""
+    try:
+        return (
+            str(username).strip().lower() == "admin"
+            and str((datos or {}).get("password_hash") or "") == _hash_password("admin")
+        )
+    except Exception:
+        return False
+
+
+def _entrada_admin(username: str, password: str) -> dict:
+    return {
+        "password_hash": _hash_password(password),
+        "role": "admin",
+        "nombre": username,
+        "activo": True,
+        "creado": __import__("datetime").datetime.now().strftime(
+            "%Y-%m-%d %H:%M:%S"
+        ),
+    }
+
+
 def _cargar_usuarios() -> dict:
+    usuarios: dict = {}
     if os.path.exists(WEB_USERS_FILE):
         try:
             with open(WEB_USERS_FILE, encoding="utf-8") as f:
-                return json.load(f)
+                cargado = json.load(f)
+            if isinstance(cargado, dict):
+                usuarios = cargado
         except Exception:
-            pass
-    return {}
+            usuarios = {}
+
+    # Nunca se acepta el admin/admin de fabrica: se descarta al cargar.
+    usuarios = {
+        u: d
+        for u, d in usuarios.items()
+        if isinstance(d, dict) and not _es_admin_inseguro(u, d)
+    }
+    # Si el usuario configurado no existe, se crea con su contrasena.
+    usuario = _admin_user()
+    if usuario not in usuarios:
+        usuarios[usuario] = _entrada_admin(usuario, _admin_password())
+    return usuarios
 
 
 def _guardar_usuarios(usuarios: dict):
@@ -154,9 +206,15 @@ def eliminar_usuario_web(username: str) -> bool:
 
 
 def asegurar_admin_por_defecto():
-    usuarios = _cargar_usuarios()
-    if not usuarios:
-        crear_usuario_web("admin", "admin", rol="admin", nombre="Administrador")
+    """Garantiza el usuario de acceso configurado en data/web_users.json.
+
+    Descarta el admin/admin de fabrica y crea WEB_ADMIN_USER (default
+    `Webigma`) con WEB_ADMIN_PASSWORD (default `WebiEnigma`) si falta. Asi el
+    acceso es el mismo en local y en el deploy aunque el JSON no viaje."""
+    try:
+        _guardar_usuarios(_cargar_usuarios())
+    except Exception:
+        pass
 
 
 def es_admin_web(rol: str) -> bool:

@@ -626,9 +626,12 @@ def test_pools_y_generador(check):
     )
     t_popular = gc._generar_plantilla_local(perfil="popular", tema="clima", semilla=1)
     check(
-        "generador popular: 1 renglon casual con faltas q/pa/xq/tons/k",
+        "generador popular: 1 renglon casual SIN caricatura (nada de k/pa/xq/tons/haiga)",
         "\n" not in t_popular
-        and re.search(r"\b(q|pa|xq|tons|k)\b", t_popular) is not None,
+        and not re.search(
+            r"\b(k|pa|xq|tons|haiga|grasias|jente|mejico)\b", t_popular,
+            re.IGNORECASE,
+        ),
         repr(t_popular[:80]),
     )
     t_ciudadano = gc._generar_plantilla_local(perfil="ciudadano", tema="clima", semilla=1)

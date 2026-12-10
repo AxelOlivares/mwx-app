@@ -1052,6 +1052,101 @@ def _app_test_por_roles() -> tuple[bool, str, dict]:
     return True, "", resultado
 
 
+def _app_por_seccion():
+    """Script de AppTest: pestana Por seccion (local) con cuentas simuladas.
+
+    Solo ASCII (ver nota de `_app_por_roles`)."""
+    from web.operaciones import activacion_masiva as am
+
+    def _cuentas():
+        return [
+            {
+                "usuario": f"jus_{i:03d}",
+                "seccion": "JUS",
+                "tier": "",
+                "tiene_sesion": True,
+                "pausada": False,
+                "verificacion": False,
+            }
+            for i in range(5)
+        ] + [
+            {
+                "usuario": f"lib_{i:03d}",
+                "seccion": "LIB",
+                "tier": "tier2",
+                "tiene_sesion": True,
+                "pausada": False,
+                "verificacion": False,
+            }
+            for i in range(3)
+        ]
+
+    original = am._cargar_cuentas_seccion_local
+    am._cargar_cuentas_seccion_local = _cuentas
+    try:
+        am._por_seccion_local()
+    finally:
+        am._cargar_cuentas_seccion_local = original
+
+
+def _app_test_por_seccion() -> tuple[bool, str, dict]:
+    """Corre la pestana Por seccion (local) con `AppTest`."""
+    from streamlit.testing.v1 import AppTest
+
+    resultado = {
+        "sin_excepciones": False,
+        "seccion_justicia": False,
+        "inputs_roles": False,
+        "urls_lote": False,
+        "boton_lanzar": False,
+        "proxy_y_sin_imagenes": False,
+        "solo_justicia": False,
+    }
+    try:
+        at = AppTest.from_function(_app_por_seccion, default_timeout=90)
+        at.run()
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}", resultado
+    if at.exception:
+        return False, str(at.exception[0].value)[:200], resultado
+    resultado["sin_excepciones"] = True
+
+    secciones = [
+        caja.value for caja in at.selectbox if caja.key == "act_seccion_grupo"
+    ]
+    resultado["seccion_justicia"] = bool(secciones) and "Justicia" in str(
+        secciones[0]
+    )
+    claves_inputs = {n.key: n.value for n in at.number_input}
+    resultado["inputs_roles"] = all(
+        claves_inputs.get(f"act_seccion_n_{rol}") == esperado
+        for rol, esperado in (
+            ("cita", 1), ("comentario", 1), ("hashtags", 0),
+            ("rt", 0), ("like", 0),
+        )
+    )
+    areas = {t.key: str(t.value or "") for t in at.text_area}
+    resultado["urls_lote"] = (
+        areas.get("act_seccion_urls", "").count("https://x.com/") >= 16
+    )
+    resultado["boton_lanzar"] = any(
+        b.key == "act_seccion_lanzar" for b in at.button
+    )
+    cajas = {c.key: c.value for c in at.checkbox}
+    resultado["proxy_y_sin_imagenes"] = (
+        cajas.get("act_seccion_proxy") is True
+        and cajas.get("act_seccion_sin_imagenes") is True
+    )
+    seleccion = [
+        m.value for m in at.multiselect if m.key.startswith("act_seccion_cuentas_")
+    ]
+    resultado["solo_justicia"] = bool(seleccion) and all(
+        "@jus_" in str(etiqueta)
+        for etiqueta in (seleccion[0] if seleccion else [])
+    )
+    return True, "", resultado
+
+
 def run(check):
     # Las pestanas que renderizan el inventario leen columnas nuevas
     # (`verificacion_*`): asegura la migracion antes de los AppTest.
@@ -1554,6 +1649,35 @@ def run(check):
         and app_widgets["btn_apply"]
         and app_widgets["sin_viejos"],
         str({k: v for k, v in app_widgets.items() if not v}) or "todos presentes",
+    )
+
+    # ---------------- Pestana Por seccion (local) ----------------
+    fuente_seccion = _fuente_activacion()
+    check(
+        "activacion seccion: pestana, lanzador y lote de URLs en la fuente",
+        "_por_seccion_local" in fuente_seccion
+        and "_lanzar_local_seccion" in fuente_seccion
+        and "URLS_PRUEBA_REDAMLO" in fuente_seccion
+        and "conteo_por_rol" in fuente_seccion
+        and "secciones=secciones_sel" in fuente_seccion,
+    )
+    app_seccion_ok, detalle_seccion, widgets_seccion = _app_test_por_seccion()
+    check(
+        "activacion seccion: la pestana renderiza sin excepciones (AppTest)",
+        app_seccion_ok,
+        detalle_seccion,
+    )
+    check(
+        "activacion seccion: Justicia por defecto, 1 cita + 1 comentario y URLs",
+        widgets_seccion["sin_excepciones"]
+        and widgets_seccion["seccion_justicia"]
+        and widgets_seccion["inputs_roles"]
+        and widgets_seccion["urls_lote"]
+        and widgets_seccion["boton_lanzar"]
+        and widgets_seccion["proxy_y_sin_imagenes"]
+        and widgets_seccion["solo_justicia"],
+        str({k: v for k, v in widgets_seccion.items() if not v})
+        or "todos presentes",
     )
 
     # ---------------- Marcador de campana activa (data/.campana_activa) -------

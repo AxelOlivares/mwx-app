@@ -26,3 +26,17 @@ class EventoRequest(BaseModel):
 
     tipo: str = Field(..., min_length=1, max_length=200)
     detalle: str = Field(default="", max_length=10000)
+
+
+class SuspenderCuentasRequest(BaseModel):
+    """Cuentas que X marcó como suspendidas durante el brandeo.
+
+    El ejecutable envía solo los usernames internos (nunca credenciales) y un
+    motivo corto. El servidor solo actualiza las cuentas visibles para el
+    usuario autenticado.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    usuarios: list[str] = Field(..., min_length=1, max_length=500)
+    motivo: str = Field(default="", max_length=500)

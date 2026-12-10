@@ -20,6 +20,7 @@ if str(RAIZ) not in sys.path:
 import activaciones.local as local_mod  # noqa: E402
 import activaciones.variaciones as variaciones_mod  # noqa: E402
 import core.registro as registro_mod  # noqa: E402
+import core.verificacion as verificacion_mod  # noqa: E402
 import ia.generador_contenido as generador_mod  # noqa: E402
 from core.config import settings  # noqa: E402
 
@@ -242,10 +243,44 @@ def run(check):
         ),
     )
     check(
-        "sesion: compositor con login se detecta",
+        "sesion: compositor con login=True se detecta",
         local_mod._error_sesion_invalida(
-            "compositor de X no cargo: title=Home / X login=..."
+            "compositor de X no cargo: (url=https://x.com/home title=X "
+            "login=True error= chrome_error=False)"
         ),
+    )
+    check(
+        "sesion: compositor con login=False es transitorio (falso positivo real)",
+        not local_mod._error_sesion_invalida(
+            "compositor de X no cargo: el editor visible no aparecio "
+            "(url=https://x.com/home title=X login=False error= "
+            "chrome_error=False)"
+        ),
+    )
+    check(
+        "sesion: compositor con 'se pidió login' / URL de login se detecta",
+        local_mod._error_sesion_invalida(
+            "compositor de X no cargo: se pidió login "
+            "(url=https://x.com/i/flow/login)"
+        )
+        and local_mod._error_sesion_invalida(
+            "compositor de X no cargo: (url=https://x.com/i/jf/onboarding)"
+        ),
+    )
+    check(
+        "verificacion: compositor login=False NO da motivo (no va al cajon)",
+        local_mod._motivo_verificacion(
+            "compositor de X no cargo: el editor visible no aparecio "
+            "(url=https://x.com/home title=X login=False error= "
+            "chrome_error=False)"
+        ) == "",
+    )
+    check(
+        "verificacion: compositor login=True SI da motivo",
+        bool(local_mod._motivo_verificacion(
+            "compositor de X no cargo: (url=https://x.com/home title=X "
+            "login=True error= chrome_error=False)"
+        )),
     )
     check(
         "sesion: compositor sin login es transitorio",
@@ -282,6 +317,48 @@ def run(check):
         "sesion: detalle vacio/None no se detecta",
         not local_mod._error_sesion_invalida("")
         and not local_mod._error_sesion_invalida(None),
+    )
+    check(
+        "verificacion: anti-bot/Cloudflare NO da motivo (no va al cajon)",
+        local_mod._motivo_verificacion(
+            "X pidió verificación anti-bot (Cloudflare); sesión no confirmada"
+        ) == ""
+        and local_mod._motivo_verificacion(
+            "Cloudflare: just a moment (challenges.cloudflare.com)"
+        ) == "",
+    )
+    check(
+        "verificacion: refresh=anti_bot NO da motivo",
+        local_mod._motivo_verificacion(
+            "", type("BotRefresh", (), {"ultimo_refresh": "anti_bot",
+                                        "ultimo_error": ""})()
+        ) == ""
+        and local_mod._motivo_verificacion(
+            "", type("BotRefresh", (), {"ultimo_refresh": "login",
+                                        "ultimo_error": ""})()
+        ).startswith("refresh=login"),
+    )
+    check(
+        "verificacion: bloqueo REAL de X SI da motivo",
+        bool(local_mod._motivo_verificacion(
+            "Your account has locked. Confirm your identity to continue"
+        ))
+        and bool(local_mod._motivo_verificacion(
+            "You must pass a challenge before continuing"
+        ))
+        and bool(local_mod._motivo_verificacion(
+            "Detectamos actividad inusual en tu cuenta"
+        )),
+    )
+    check(
+        "verificacion: 'cuenta sin botones de interaccion' SI da motivo",
+        bool(local_mod._motivo_verificacion(
+            "Exception: cuenta sin botones de interaccion "
+            "(posible limitacion/restriccion de X)"
+        ))
+        and local_mod._error_bloqueo_cuenta(
+            "cuenta sin botones de interaccion (posible limitacion/restriccion de X)"
+        ),
     )
 
     clase = _clase_bot(
@@ -454,7 +531,8 @@ def run(check):
     clase = _clase_bot(
         fallos_post={
             "a_expirada": (
-                "compositor de X no cargo: title=Home / X login=..."
+                "compositor de X no cargo: (url=https://x.com/home "
+                "title=X login=True error= chrome_error=False)"
             )
         }
     )
@@ -473,4 +551,84 @@ def run(check):
         and res["fallidas"] == 1
         and res["omitidas_sin_sesion"] == 1
         and not bot.citas,
+    )
+
+    # Falso positivo real (@suomi1994/@CoraliaQuezada): el compositor reporta
+    # `login=False` en un fallo TRANSITORIO; la cuenta debe seguir en la campana
+    # y NO ir al cajon de verificacion.
+    clase = _clase_bot(
+        fallos_post={
+            "a_falso": (
+                "compositor de X no cargo: el editor visible no aparecio "
+                "(url=https://x.com/home title=X login=False error= "
+                "chrome_error=False)"
+            )
+        }
+    )
+    marcadas_falso: list = []
+
+    def _marcar_falso(usuario, motivo="", origen="", plataforma="twitter"):
+        marcadas_falso.append(usuario)
+        return True
+
+    with _parches((verificacion_mod, "marcar_pendiente", _marcar_falso)):
+        res, entorno, bot = _ejecutar(
+            clase,
+            [_cuenta("a_falso")],
+            urls=["https://x.com/ancla/status/10"],
+            hashtags="#mexico",
+            texto_base="Texto base",
+            acciones_por_cuenta=2,
+            duracion_min=1,
+        )
+    check(
+        "accion: compositor login=False NO omite ni manda al cajon",
+        res["hechas"] == 2
+        and res["fallidas"] == 1
+        and res["exitosas"] == 1
+        and res["omitidas_sin_sesion"] == 0
+        and res["verificaciones_marcadas"] == 0
+        and marcadas_falso == []
+        and len(bot.citas) == 1,
+        f"(hechas={res['hechas']}, omitidas={res['omitidas_sin_sesion']}, "
+        f"marcadas={marcadas_falso})",
+    )
+
+    # Restriccion REAL de X (sin barra de acciones): se omite y se marca UNA vez.
+    clase = _clase_bot(
+        fallos_post={
+            "a_restringida": (
+                "Exception: cuenta sin botones de interaccion "
+                "(posible limitacion/restriccion de X)"
+            )
+        }
+    )
+    marcadas_restr: list = []
+
+    def _marcar_restr(usuario, motivo="", origen="", plataforma="twitter"):
+        marcadas_restr.append({"usuario": usuario, "motivo": motivo})
+        return True
+
+    with _parches((verificacion_mod, "marcar_pendiente", _marcar_restr)):
+        res, entorno, bot = _ejecutar(
+            clase,
+            [_cuenta("a_restringida")],
+            urls=["https://x.com/ancla/status/11"],
+            hashtags="#mexico",
+            texto_base="Texto base",
+            acciones_por_cuenta=2,
+            duracion_min=1,
+        )
+    check(
+        "accion: 'cuenta sin botones de interaccion' omite y marca UNA vez",
+        res["hechas"] == 1
+        and res["fallidas"] == 1
+        and res["omitidas_sin_sesion"] == 1
+        and res["verificaciones_marcadas"] == 1
+        and len(marcadas_restr) == 1
+        and marcadas_restr[0]["usuario"] == "a_restringida"
+        and "botones" in marcadas_restr[0]["motivo"].lower()
+        and not bot.citas,
+        f"(hechas={res['hechas']}, omitidas={res['omitidas_sin_sesion']}, "
+        f"marcadas={marcadas_restr})",
     )

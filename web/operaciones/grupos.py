@@ -4,7 +4,7 @@ from web.operaciones._helpers import cuentas_por_plataforma
 
 
 def render(usuario: dict):
-    cabecera("👥 GRUPOS: RECIPROCIDAD", "Envío a grupos y reciprocidad")
+    cabecera("Grupos: reciprocidad", "Envío a grupos y reciprocidad")
     
     tabs = st.tabs([
         "📨 Enviar a Grupos",
