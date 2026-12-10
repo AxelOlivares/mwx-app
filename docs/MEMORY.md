@@ -239,3 +239,12 @@
 - Resumen "Seleccionadas: N" + "Selección por sección". Tests nuevos
   `test_local_filtros.py`; suite **7318/7318**. Pendiente redeploy de
   `mwx-app`; la BD real tiene 0 cuentas en Libertad.
+
+## Releases 1.1.6 / 1.0.10 y deploy (2026-12-10)
+- Commit `577a62a`; sin push.
+- MWX APP 1.1.6 obligatorio (Windows) y MWX BRANDING 1.0.10 opcional,
+  publicados en Supabase; endpoints de versión y descarga verificados.
+- Branding: «Usar mi internet (sin proxy)» activo por defecto para cargar
+  imágenes y subir fotos; MWX APP ya usa internet local y lo indica.
+- `railway up --service mwx-app --ci` OK; https://mwx.app saludable con la UI
+  nueva. macOS de MWX APP pendiente (1.1.4).

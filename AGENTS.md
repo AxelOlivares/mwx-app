@@ -1499,3 +1499,12 @@ python -m bot.main
   - Si una sección no tiene cuentas, avisa que se asignan en Cuentas → Secciones.
 - Tests: `tests/test_local_filtros.py` (26 checks) + `test_local_web.py` 72/72. Suite **7318/7318** con `PYTHONIOENCODING=utf-8`; `compileall` OK.
 - ⚠ BD real: 50 cuentas en Justicia, 0 en Libertad (las demás en Ciudadanía). Para usar Libertad hay que asignar la sección en Cuentas → Secciones. Pendiente redeploy de `mwx-app` para verlo en producción.
+
+### Releases 1.1.6 / 1.0.10, conexión local y deploy (2026-12-10)
+- **Commit**: `577a62a` (rediseño UI/UX, filtros de Local, conexión sin proxy y builds). Sin push.
+- **MWX APP 1.1.6** (Windows, obligatorio): rediseño, nota de conexión local y resumen; ZIP `34,290,568` bytes, sha256 `a49a6a81...`. Endpoint `/v1/app/version` -> 1.1.6.
+- **MWX BRANDING 1.0.10** (Windows, opcional): rediseño + checkbox **«Usar mi internet (sin proxy)» activo por defecto**. Sin proxy las imágenes cargan y las fotos se suben sin bloqueo; se puede desactivar si se necesitan proxies. ZIP `36,233,650` bytes, sha256 `3b89cf17...`; `/v1/app/version?app=branding` -> `branding-1.0.10`.
+- **MWX APP** ya usaba internet local por defecto; ahora lo muestra en la pantalla de campaña. No se añadió un toggle porque el motor no usa proxies en ese ejecutable.
+- **Deploy**: `railway up --service mwx-app --ci` SUCCESS; `https://mwx.app/_stcore/health` OK; login y navegación nuevos verificados en producción. `mwx-api` no cambió: sirve los releases desde la BD automáticamente.
+- **Builds**: `.venv-mwx` + PyInstaller 6.11.1; selftests congelados `ok=True`, `version=1.1.6` / `1.0.10`, imports OK. ZIPs en `data/releases/` (gitignored) y publicados en Supabase.
+- **Pendiente**: build macOS de MWX APP (sigue 1.1.4); los usuarios de branding descargan 1.0.10 desde el panel (no tiene autoactualizador).
