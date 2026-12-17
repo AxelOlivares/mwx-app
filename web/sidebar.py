@@ -88,7 +88,7 @@ def _tarjeta_usuario(usuario: dict):
         """,
         unsafe_allow_html=True,
     )
-    if st.button("Cerrar sesión", key="btn_logout_web", use_container_width=True):
+    if st.button("↩  Cerrar sesión", key="btn_logout_web", use_container_width=True):
         claves = [
             "web_autenticado",
             "web_usuario",
@@ -142,6 +142,10 @@ def _accesos_rapidos(usuario: dict):
     divider()
     st.caption("Accesos rápidos")
     actual = st.session_state.get("web_nav_selector")
+    if actual != "🏠 Inicio" and st.button(
+        "Inicio", key="sb_ir_inicio", use_container_width=True
+    ):
+        _ir_a("🏠 Inicio")
     if actual != "🚨 Alertas" and st.button(
         "Alertas", key="sb_ir_alertas", use_container_width=True
     ):

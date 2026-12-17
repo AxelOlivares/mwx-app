@@ -2813,6 +2813,15 @@ class TwitterBot:
                     return True
         except Exception:
             pass
+        # UI nueva: sin socialContext; el aviso "Pinned/Fijado" va al inicio
+        # del texto del articulo.
+        try:
+            texto = (tweet.text or "").strip()
+            primera = texto.splitlines()[0].strip().lower() if texto else ""
+            if primera.startswith("pinned") or primera.startswith("fijado"):
+                return True
+        except Exception:
+            pass
         return False
 
     # Regex de una URL de PUBLICACION (host twitter.com/x.com + /status/<id>).
@@ -2840,6 +2849,79 @@ class TwitterBot:
             if valor:
                 handles.add(valor)
         return handles
+
+    # XPath de elementos visibles cuyo texto es un toast de EXITO (UI nueva:
+    # toast sin data-testid/role; solo texto en el DOM).
+    _XPATH_TOAST_EXITO = (
+        "//*[string-length(normalize-space(.)) <= 300 and ("
+        "contains(translate(normalize-space(.), "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00c1\u00c9\u00cd\u00d3\u00da\u00dc\u00d1', "
+        "'abcdefghijklmnopqrstuvwxyz\u00e1\u00e9\u00ed\u00f3\u00fa\u00fc\u00f1'), "
+        "'your post was sent') or "
+        "contains(translate(normalize-space(.), "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00c1\u00c9\u00cd\u00d3\u00da\u00dc\u00d1', "
+        "'abcdefghijklmnopqrstuvwxyz\u00e1\u00e9\u00ed\u00f3\u00fa\u00fc\u00f1'), "
+        "'your reply was sent') or "
+        "contains(translate(normalize-space(.), "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00c1\u00c9\u00cd\u00d3\u00da\u00dc\u00d1', "
+        "'abcdefghijklmnopqrstuvwxyz\u00e1\u00e9\u00ed\u00f3\u00fa\u00fc\u00f1'), "
+        "'tu post fue enviado') or "
+        "contains(translate(normalize-space(.), "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00c1\u00c9\u00cd\u00d3\u00da\u00dc\u00d1', "
+        "'abcdefghijklmnopqrstuvwxyz\u00e1\u00e9\u00ed\u00f3\u00fa\u00fc\u00f1'), "
+        "'tu post se envi\u00f3') or "
+        "contains(translate(normalize-space(.), "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00c1\u00c9\u00cd\u00d3\u00da\u00dc\u00d1', "
+        "'abcdefghijklmnopqrstuvwxyz\u00e1\u00e9\u00ed\u00f3\u00fa\u00fc\u00f1'), "
+        "'tu publicaci\u00f3n fue enviada') or "
+        "contains(translate(normalize-space(.), "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00c1\u00c9\u00cd\u00d3\u00da\u00dc\u00d1', "
+        "'abcdefghijklmnopqrstuvwxyz\u00e1\u00e9\u00ed\u00f3\u00fa\u00fc\u00f1'), "
+        "'tu publicaci\u00f3n se envi\u00f3') or "
+        "contains(translate(normalize-space(.), "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00c1\u00c9\u00cd\u00d3\u00da\u00dc\u00d1', "
+        "'abcdefghijklmnopqrstuvwxyz\u00e1\u00e9\u00ed\u00f3\u00fa\u00fc\u00f1'), "
+        "'tu respuesta fue enviada') or "
+        "contains(translate(normalize-space(.), "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00c1\u00c9\u00cd\u00d3\u00da\u00dc\u00d1', "
+        "'abcdefghijklmnopqrstuvwxyz\u00e1\u00e9\u00ed\u00f3\u00fa\u00fc\u00f1'), "
+        "'tweet publicado')"
+        ")]"
+    )
+
+    def _contenedores_toast_por_texto(self) -> list:
+        """Contenedores visibles de un toast de exito por su texto (UI nueva).
+
+        Devuelve el nodo que contiene la frase y hasta 4 ancestros (el mismo
+        toast con su boton "View/Ver" suele ser el contenedor padre). Solo
+        textos <=300 chars. Nunca lanza.
+        """
+        salida = []
+        vistos = set()
+        try:
+            nodos = self.driver.find_elements(By.XPATH, self._XPATH_TOAST_EXITO)
+        except Exception:
+            return []
+        for nodo in (nodos or [])[:25]:
+            actual = nodo
+            for _ in range(5):
+                if actual is None:
+                    break
+                try:
+                    if actual.is_displayed():
+                        texto = self._texto_visible_elemento(actual)
+                        if texto and len(texto) <= 300:
+                            clave = id(actual)
+                            if clave not in vistos:
+                                vistos.add(clave)
+                                salida.append(actual)
+                except Exception:
+                    pass
+                try:
+                    actual = actual.find_element(By.XPATH, "..")
+                except Exception:
+                    break
+        return salida
 
     def _obtener_enlace_toast(self) -> str:
         """Link del post recien publicado que trae el toast visible de X.
@@ -2870,38 +2952,51 @@ class TwitterBot:
                 return ""
             return href.split("?")[0].split("#")[0].rstrip("/")
 
-        for sel in ("[data-testid='toast']", "[role='alert']"):
+        candidatos = []
+        for sel in (
+            "[data-testid='toast']",
+            "[role='alert']",
+            "[data-slot='toast']",
+            "[data-sonner-toast]",
+            "[data-base-ui-toast]",
+            "[role='status']",
+        ):
             try:
-                elementos = self.driver.find_elements(By.CSS_SELECTOR, sel)
+                candidatos.extend(
+                    self.driver.find_elements(By.CSS_SELECTOR, sel) or []
+                )
             except Exception:
                 continue
-            for elem in (elementos or []):
+        # UI nueva: toast sin atributos conocidos; se busca por su texto de
+        # exito visible (frases especificas) y se sube a su contenedor.
+        candidatos.extend(self._contenedores_toast_por_texto())
+        for elem in candidatos:
+            try:
+                visible = elem.is_displayed()
+            except Exception:
+                visible = True
+            if not visible:
+                continue
+            # El propio toast puede ser un enlace, o contener la ancla.
+            try:
+                propio = _link_propio(elem.get_attribute("href"))
+            except Exception:
+                propio = ""
+            if propio:
+                return propio
+            try:
+                enlaces = elem.find_elements(
+                    By.CSS_SELECTOR, "a[href*='/status/']"
+                )
+            except Exception:
+                continue
+            for enlace in (enlaces or []):
                 try:
-                    visible = elem.is_displayed()
+                    propio = _link_propio(enlace.get_attribute("href"))
                 except Exception:
-                    visible = True
-                if not visible:
                     continue
-                # El propio toast puede ser un enlace, o contener la ancla.
-                try:
-                    propio = _link_propio(elem.get_attribute("href"))
-                except Exception:
-                    propio = ""
                 if propio:
                     return propio
-                try:
-                    enlaces = elem.find_elements(
-                        By.CSS_SELECTOR, "a[href*='/status/']"
-                    )
-                except Exception:
-                    continue
-                for enlace in (enlaces or []):
-                    try:
-                        propio = _link_propio(enlace.get_attribute("href"))
-                    except Exception:
-                        continue
-                    if propio:
-                        return propio
         return ""
 
     # El toast de exito de X (ES/EN). Se exige antes de pulsar "View/Ver":
@@ -2951,66 +3046,77 @@ class TwitterBot:
         except (TypeError, ValueError):
             fin = self._ahora() + 2.0
 
-        for sel in ("[data-testid='toast']", "[role='alert']"):
+        candidatos = []
+        for sel in (
+            "[data-testid='toast']",
+            "[role='alert']",
+            "[data-slot='toast']",
+            "[data-sonner-toast]",
+            "[data-base-ui-toast]",
+            "[role='status']",
+        ):
             try:
-                elementos = self.driver.find_elements(By.CSS_SELECTOR, sel)
+                candidatos.extend(
+                    self.driver.find_elements(By.CSS_SELECTOR, sel) or []
+                )
             except Exception:
                 continue
-            for elem in (elementos or []):
+        candidatos.extend(self._contenedores_toast_por_texto())
+        for elem in candidatos:
+            try:
+                if not elem.is_displayed():
+                    continue
+            except Exception:
+                continue
+            try:
+                texto_toast = (elem.text or "").lower()
+            except Exception:
+                texto_toast = ""
+            if not any(
+                frase in texto_toast for frase in self._FRASES_TOAST_EXITO
+            ):
+                continue
+            boton = None
+            try:
+                descendientes = elem.find_elements(By.CSS_SELECTOR, "*")
+            except Exception:
+                descendientes = []
+            for hijo in (descendientes or [])[:80]:
                 try:
-                    if not elem.is_displayed():
+                    if not hijo.is_displayed():
                         continue
+                    etiqueta = " ".join((hijo.text or "").split()).lower()
                 except Exception:
                     continue
+                if etiqueta in self._ETIQUETAS_VER:
+                    boton = hijo
+                    break
+            if boton is None:
+                continue
+            try:
+                self.driver.execute_script(
+                    "var el = arguments[0];"
+                    "var btn = (el.closest && el.closest("
+                    "\"[role='button'],button,a\")) || el;"
+                    "btn.click();",
+                    boton,
+                )
+            except Exception:
+                continue
+            # Espera corta a que la SPA cambie la URL al post nuevo.
+            while self._ahora() < fin:
                 try:
-                    texto_toast = (elem.text or "").lower()
+                    actual = str(self.driver.current_url or "")
                 except Exception:
-                    texto_toast = ""
-                if not any(
-                    frase in texto_toast for frase in self._FRASES_TOAST_EXITO
-                ):
-                    continue
-                boton = None
+                    actual = ""
+                m = self._RE_URL_STATUS.match(actual)
+                if m and m.group(1).lstrip("@").lower() in propios:
+                    return actual.split("?")[0].split("#")[0].rstrip("/")
                 try:
-                    descendientes = elem.find_elements(By.CSS_SELECTOR, "*")
+                    time.sleep(0.15)
                 except Exception:
-                    descendientes = []
-                for hijo in (descendientes or [])[:80]:
-                    try:
-                        if not hijo.is_displayed():
-                            continue
-                        etiqueta = " ".join((hijo.text or "").split()).lower()
-                    except Exception:
-                        continue
-                    if etiqueta in self._ETIQUETAS_VER:
-                        boton = hijo
-                        break
-                if boton is None:
-                    continue
-                try:
-                    self.driver.execute_script(
-                        "var el = arguments[0];"
-                        "var btn = (el.closest && el.closest("
-                        "\"[role='button'],button,a\")) || el;"
-                        "btn.click();",
-                        boton,
-                    )
-                except Exception:
-                    continue
-                # Espera corta a que la SPA cambie la URL al post nuevo.
-                while self._ahora() < fin:
-                    try:
-                        actual = str(self.driver.current_url or "")
-                    except Exception:
-                        actual = ""
-                    m = self._RE_URL_STATUS.match(actual)
-                    if m and m.group(1).lstrip("@").lower() in propios:
-                        return actual.split("?")[0].split("#")[0].rstrip("/")
-                    try:
-                        time.sleep(0.15)
-                    except Exception:
-                        break
-                return ""
+                    break
+            return ""
         return ""
 
     def _obtener_enlace_reciente_timeline(
@@ -3044,9 +3150,7 @@ class TwitterBot:
             fin = self._ahora() + 3.0
         while True:
             try:
-                articulos = self.driver.find_elements(
-                    By.CSS_SELECTOR, "article[data-testid='tweet']"
-                )
+                articulos = self._articulos_timeline()
             except Exception:
                 articulos = []
             for articulo in (articulos or [])[:4]:
@@ -3122,7 +3226,7 @@ class TwitterBot:
             self._esperar_article_tweet(timeout=5)
             time.sleep(random.uniform(0.3, 0.6))
             
-            tweets = self.driver.find_elements(By.CSS_SELECTOR, "article[data-testid='tweet']")
+            tweets = self._articulos_timeline()
             
             # Salta el tweet fijado: no es la publicacion recien hecha.
             for tweet in tweets[:5]:
@@ -3146,7 +3250,7 @@ class TwitterBot:
             time.sleep(4)
             
             enlaces = []
-            tweets = self.driver.find_elements(By.CSS_SELECTOR, "article[data-testid='tweet']")
+            tweets = self._articulos_timeline()
             
             for tweet in tweets[:cantidad]:
                 try:
@@ -3180,7 +3284,7 @@ class TwitterBot:
             max_scrolls = 20
             
             while scroll_count < max_scrolls:
-                tweets = self.driver.find_elements(By.CSS_SELECTOR, "article[data-testid='tweet']")
+                tweets = self._articulos_timeline()
                 
                 for tweet in tweets:
                     try:
@@ -3511,6 +3615,10 @@ class TwitterBot:
             "[data-testid='toast']",
             "[role='alert']",
             "[data-testid='toast'] span",
+            "[data-slot='toast']",
+            "[data-sonner-toast]",
+            "[data-base-ui-toast]",
+            "[role='status']",
         ):
             try:
                 for elem in self.driver.find_elements(By.CSS_SELECTOR, sel):
@@ -3539,9 +3647,14 @@ class TwitterBot:
         senales = [
             "your post was sent",
             "your reply was sent",
+            "your post has been sent",
             "tu post fue enviado",
             "tu post se envió",
+            "tu post se envio",
+            "se envió tu post",
+            "se envio tu post",
             "tu publicación fue enviada",
+            "tu publicación se envió",
             "tu respuesta fue enviada",
             "tweet publicado",
         ]
@@ -3568,7 +3681,45 @@ class TwitterBot:
                         )
                         return False
 
-                if "compose" not in url and ("home" in url or "status" in url):
+                # UI NUEVA: sin data-testid. Se confirma por:
+                # - modal de composer/cita: el dialog desaparecio;
+                # - respuesta inline: el textarea quedo vacio y Reply deshabilitado;
+                # - o la URL salio de /compose hacia home/status sin editor visible.
+                if self._es_ui_nueva():
+                    dlg = self._dialogo_visible()
+                    if dlg is None:
+                        if "compose" in url:
+                            return True
+                        textarea = None
+                        try:
+                            for ta in self.driver.find_elements(
+                                By.CSS_SELECTOR,
+                                "textarea[aria-label*='Post your reply'], "
+                                "textarea[aria-label*='Publica tu respuesta'], "
+                                "textarea[aria-label*='reply'], "
+                                "textarea[aria-label*='respuesta']",
+                            ):
+                                if ta.is_displayed():
+                                    textarea = ta
+                                    break
+                        except Exception:
+                            textarea = None
+                        if textarea is not None:
+                            try:
+                                valor = (textarea.get_attribute("value") or "").strip()
+                            except Exception:
+                                valor = ""
+                            if not valor:
+                                boton = self._boton_por_texto_ui_nueva(
+                                    ("Reply", "Responder"), min_x=300
+                                )
+                                if boton is None:
+                                    return True
+                        elif "home" in url or "status" in url:
+                            return True
+                    # Con dialogo visible aun: el toast de exito (arriba) o
+                    # error (arriba) deciden; si no, seguir esperando.
+                elif "compose" not in url and ("home" in url or "status" in url):
                     try:
                         self.driver.find_element(By.CSS_SELECTOR, "[data-testid='tweetTextarea_0']")
                     except Exception:
@@ -3606,8 +3757,9 @@ class TwitterBot:
         return False
     
     def _buscar_boton_post(self):
-        """Busqueda forzosa del boton 'Post'/'Publicar'. Prueba varios selectores
-        y cae en una busqueda por texto visible como ultimo recurso."""
+        """Busqueda forzosa del boton 'Post'/'Publicar' (o Reply/Responder en
+        la UI nueva). Prueba varios selectores y cae en una busqueda por texto
+        visible como ultimo recurso."""
         selectores = [
             "[data-testid='tweetButtonInline']",
             "[data-testid='tweetButton']",
@@ -3621,6 +3773,35 @@ class TwitterBot:
                     return btn
             except Exception:
                 continue
+
+        # UI NUEVA (XDS/base-ui): boton primario con texto Post/Publicar/Reply/
+        # Responder, sin data-testid. Primero DENTRO del modal visible (evita
+        # clicar el boton "Post" del sidebar o el composer inline tapado);
+        # si no hay modal, en la pagina (composer inline de respuesta).
+        if self._es_ui_nueva():
+            textos = ("Post", "Publicar", "Postear", "Reply", "Responder")
+            dlg = self._dialogo_visible()
+            if dlg is not None:
+                btn = self._boton_por_texto_ui_nueva(textos, ambito=dlg)
+                if btn is not None:
+                    logger.debug("Boton Post (UI nueva, modal) encontrado por texto")
+                    return btn
+                raise Exception(
+                    "No se encontro el boton 'Post'/'Publicar' habilitado en el modal"
+                )
+            # Sin modal: primero Reply/Responder (composer inline de respuesta)
+            # para no confundirlo con el boton "Post" del sidebar.
+            btn = self._boton_por_texto_ui_nueva(("Reply", "Responder"))
+            if btn is not None:
+                logger.debug("Boton Reply (UI nueva) encontrado por texto")
+                return btn
+            btn = self._boton_por_texto_ui_nueva(
+                ("Post", "Publicar", "Postear"), min_x=560
+            )
+            if btn is not None:
+                logger.debug("Boton Post (UI nueva) encontrado por texto")
+                return btn
+            raise Exception("No se encontro el boton 'Post'/'Publicar' en la pagina")
 
         logger.debug("Buscando boton Post por texto visible...")
         xpaths = [
@@ -3718,6 +3899,27 @@ class TwitterBot:
         )
         return None
 
+    def _boton_publicar_listo(self, texto: str = ""):
+        """Devuelve el boton Post/Reply HABILITADO (UI nueva o clasica).
+
+        En la UI nueva espera a que el boton primario del modal/composer se
+        habilite (X lo mantiene disabled hasta registrar el texto). En la UI
+        clasica conserva `_buscar_boton_post()` y solo espera si el boton real
+        esta deshabilitado (aria-disabled/disabled); con botones fake sin
+        `is_enabled` se asume habilitado (retrocompatible con tests).
+        Lanza/None igual que `_esperar_boton_post_habilitado`.
+        """
+        if self._es_ui_nueva():
+            return self._esperar_boton_post_habilitado(10, texto=texto)
+        boton = self._buscar_boton_post()
+        try:
+            habilitado = bool(boton.is_enabled()) and self._post_habilitado(boton)
+        except Exception:
+            habilitado = True
+        if not habilitado:
+            boton = self._esperar_boton_post_habilitado(10, texto=texto)
+        return boton
+
     def _buscar_opcion_quote(self, timeout: float = 10.0):
         """Busca la opcion 'Quote' (Citar) del menu desplegable de retweet.
         En X el menu muestra 'Repost' y 'Quote'; el quote usa data-testid='quote'.
@@ -3740,6 +3942,19 @@ class TwitterBot:
         ]
         fin = time.time() + max(0.5, timeout)
         while True:
+            if self._es_ui_nueva():
+                try:
+                    for item in self.driver.find_elements(
+                        By.CSS_SELECTOR, "[role='menuitem']"
+                    ):
+                        if not item.is_displayed():
+                            continue
+                        texto = self._texto_visible_elemento(item).strip().lower()
+                        if texto in ("quote", "citar"):
+                            logger.info("Opcion Quote encontrada en menu UI nueva")
+                            return item
+                except Exception:
+                    pass
             for sel in selectores:
                 try:
                     btn = self.driver.find_element(By.CSS_SELECTOR, sel)
@@ -3802,7 +4017,11 @@ class TwitterBot:
                     self._subir_imagen(imagen_path)
             
             # Busqueda forzosa del boton "Post" (por texto y por testid)
-            publicar_btn = self._buscar_boton_post()
+            publicar_btn = self._boton_publicar_listo()
+            if publicar_btn is None:
+                raise Exception(
+                    "boton Post deshabilitado: el texto no quedo registrado en el editor"
+                )
             self.driver.execute_script("arguments[0].click();", publicar_btn)
             
             if not self._verificar_publicacion():
@@ -3854,6 +4073,7 @@ class TwitterBot:
             "div[role='button'][data-testid='reply']",
             "[data-testid='reply'] [role='button']",
             "button[data-testid='reply']",
+            "[data-engagement-action='reply'] button",
         ]
         xpaths = [
             "//*[@data-testid='reply']",
@@ -3953,6 +4173,10 @@ class TwitterBot:
                 articulos = self.driver.find_elements(
                     By.CSS_SELECTOR, "article[data-testid='tweet']"
                 )
+                if not articulos:
+                    articulos = self.driver.find_elements(
+                        By.CSS_SELECTOR, "article"
+                    )
                 if articulos:
                     return articulos[0]
             except Exception:
@@ -3971,10 +4195,13 @@ class TwitterBot:
     _SELECTOR_BOTONES_INTERACCION = (
         "[data-testid='retweet'], [data-testid='repost'], "
         "[data-testid='unretweet'], [data-testid='like'], "
-        "[data-testid='unlike'], [data-testid='reply']"
+        "[data-testid='unlike'], [data-testid='reply'], "
+        "[data-engagement-action='reply'], "
+        "[data-engagement-action='retweet'], "
+        "[data-engagement-action='like']"
     )
     _XPATH_BOTONES_INTERACCION = (
-        "//*[@role='button']["
+        "//*[@aria-label and ("
         "contains(translate(@aria-label,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
         "'abcdefghijklmnopqrstuvwxyz'),'reply') or "
         "contains(translate(@aria-label,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
@@ -3987,7 +4214,7 @@ class TwitterBot:
         "'abcdefghijklmnopqrstuvwxyz'),'like') or "
         "contains(translate(@aria-label,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
         "'abcdefghijklmnopqrstuvwxyz'),'me gusta')"
-        "]"
+        ")]"
     )
 
     def _estado_botones_interaccion(self) -> str:
@@ -4536,10 +4763,26 @@ class TwitterBot:
 
     # Selectores del compositor de X. El `data-testid` es el principal; los
     # contenteditables quedan como respaldo por si X cambia el testid.
+    # UI NUEVA (XDS/base-ui, 2026): el editor es un <textarea> con
+    # aria-autocomplete='list' (composer: "What's happening?", cita:
+    # "Add a comment", respuesta: "Post your reply") y sin data-testid.
     _EDITOR_SELECTORES = (
         "[data-testid='tweetTextarea_0']",
         "div[role='textbox'][contenteditable='true']",
         "div[contenteditable='true'][role='textbox']",
+        "textarea[aria-autocomplete='list']",
+        "textarea[aria-label*=\"What's happening\"]",
+        "textarea[aria-label*='Post your reply']",
+        "textarea[aria-label*='Add a comment']",
+        "textarea[aria-label*='Agrega un comentario']",
+        "textarea[aria-label*='Publica tu respuesta']",
+    )
+    # Selectores que se prueban DENTRO de un div[role='dialog'] visible
+    # (modal de cita/respuesta/composer de la UI nueva).
+    _EDITOR_SELECTORES_DIALOGO = (
+        "textarea",
+        "[contenteditable='true']",
+        "[role='textbox']",
     )
 
     # P0-A/P0-B: JS que resuelve el editable REAL (el elemento o un descendiente
@@ -4646,6 +4889,111 @@ try {
             return False
         return bool(ok)
 
+    # ------------------------------------------------------------------
+    # UI NUEVA de X (XDS/base-ui, A/B 2026): sin data-testid en botones ni
+    # editores; botones por aria-label/texto, menu Quote/Repost por
+    # [role='menuitem'][data-slot='xds-menu-item'], modal
+    # div[role='dialog'][data-slot='xds-modal-surface'] y editores <textarea>.
+    # Se detecta en caliente para no tocar el flujo de la UI clasica (fakes).
+    # ------------------------------------------------------------------
+    _JS_UI_NUEVA = (
+        "return !!(document.querySelector("
+        "\"[data-engagement-action], [data-slot='xds-modal-surface'], "
+        "[data-slot='xds-button']\"));"
+    )
+
+    def _es_ui_nueva(self) -> bool:
+        """True si la pagina actual usa la UI nueva de X (XDS/base-ui)."""
+        try:
+            return bool(self.driver.execute_script(self._JS_UI_NUEVA))
+        except Exception:
+            return False
+
+    def _dialogo_visible(self):
+        """Devuelve el primer `div[role='dialog']` visible (None si no hay)."""
+        try:
+            dialogos = self.driver.find_elements(By.CSS_SELECTOR, "div[role='dialog']")
+        except Exception:
+            return None
+        for dlg in dialogos or []:
+            try:
+                if dlg.is_displayed():
+                    return dlg
+            except Exception:
+                continue
+        return None
+
+    def _articulos_timeline(self) -> list:
+        """Articulos de tweets: `article[data-testid='tweet']` (UI clasica) o
+        `article` (UI nueva). Nunca lanza; devuelve [] si no hay."""
+        try:
+            arts = self.driver.find_elements(
+                By.CSS_SELECTOR, "article[data-testid='tweet']"
+            )
+        except Exception:
+            arts = []
+        if arts:
+            return list(arts)
+        try:
+            return list(self.driver.find_elements(By.CSS_SELECTOR, "article"))
+        except Exception:
+            return []
+
+    def _texto_visible_elemento(self, elemento) -> str:
+        """Texto visible normalizado ('' si no se puede leer)."""
+        try:
+            texto = elemento.text
+            if texto:
+                return " ".join(str(texto).split())
+        except Exception:
+            pass
+        try:
+            return " ".join(str(elemento.get_attribute("innerText") or "").split())
+        except Exception:
+            return ""
+
+    def _boton_por_texto_ui_nueva(
+        self,
+        textos,
+        ambito=None,
+        solo_habilitado: bool = True,
+        min_x: Optional[float] = None,
+    ):
+        """Busca un boton visible por su texto exacto (ES/EN) en la UI nueva.
+
+        `textos` se compara en minusculas y sin espacios extra. Con
+        `solo_habilitado=True` ignora botones deshabilitados (X mantiene Post
+        disabled hasta que el editor registra texto). `min_x` descarta botones
+        del sidebar (p.ej. el "Post" de navegacion a la izquierda).
+        Nunca lanza; devuelve None si no hay.
+        """
+        raiz = ambito if ambito is not None else self.driver
+        try:
+            botones = raiz.find_elements(By.CSS_SELECTOR, "button, [role='button']")
+        except Exception:
+            return None
+        objetivo = {" ".join(str(t).split()).strip().lower() for t in textos}
+        for boton in botones or []:
+            try:
+                if not boton.is_displayed():
+                    continue
+                texto = self._texto_visible_elemento(boton).lower()
+                if texto not in objetivo:
+                    continue
+                if min_x is not None:
+                    try:
+                        x = float((boton.rect or {}).get("x", 0))
+                        if x < float(min_x):
+                            continue
+                    except Exception:
+                        pass
+                if solo_habilitado and not self._post_habilitado(boton):
+                    continue
+                return boton
+            except Exception:
+                continue
+        return None
+
     def _primer_editor_visible(self, selectores: Optional[list] = None, preferir_dialogo: bool = False):
         """Devuelve el PRIMER editor VISIBLE (y NO ocluido) de la pagina.
 
@@ -4667,7 +5015,21 @@ try {
         """
         selectores = list(selectores or self._EDITOR_SELECTORES)
         candidatos = []
+        vistos = set()
+
+        def _agregar(editor):
+            try:
+                clave = id(editor)
+            except Exception:
+                clave = None
+            if clave is not None and clave in vistos:
+                return
+            if clave is not None:
+                vistos.add(clave)
+            candidatos.append(editor)
+
         if preferir_dialogo:
+            selectores_dialogo = list(self._EDITOR_SELECTORES_DIALOGO) + selectores
             try:
                 for dlg in self.driver.find_elements(By.CSS_SELECTOR, "div[role='dialog']"):
                     try:
@@ -4675,11 +5037,11 @@ try {
                             continue
                     except Exception:
                         continue
-                    for sel in selectores:
+                    for sel in selectores_dialogo:
                         try:
                             for editor in dlg.find_elements(By.CSS_SELECTOR, sel):
                                 if editor.is_displayed():
-                                    candidatos.append(editor)
+                                    _agregar(editor)
                         except Exception:
                             continue
             except Exception:
@@ -4688,7 +5050,7 @@ try {
             try:
                 for editor in self.driver.find_elements(By.CSS_SELECTOR, sel):
                     if editor.is_displayed():
-                        candidatos.append(editor)
+                        _agregar(editor)
             except Exception:
                 continue
         if not candidatos:
@@ -5365,17 +5727,30 @@ try {
                 "/status/" in actual
                 and "/compose" not in actual
                 and self._status_id(actual) != original_id
+                and self._status_id(actual) not in ("",)
             ):
                 return actual
         except Exception:
             pass
 
+        # Ruta rapida: el toast "Your reply was sent / View" de la UI nueva
+        # apunta directo a la respuesta (0 navegaciones al perfil). Si el
+        # toast ya no esta, se cae al perfil como siempre.
+        try:
+            url_toast = self._obtener_enlace_toast()
+            if not url_toast:
+                url_toast = self._obtener_enlace_toast_click(timeout=1.0)
+            if url_toast and self._status_id(url_toast) != original_id:
+                return url_toast
+        except Exception:
+            pass
+
         try:
             self.driver.get(f"{self.base_url}/{self.usuario}/with_replies")
-            self._esperar_article_tweet(timeout=2)
-            time.sleep(0.5)
-            tweets = self.driver.find_elements(By.CSS_SELECTOR, "article[data-testid='tweet']")
-            for tweet in tweets[:5]:
+            self._esperar_article_tweet(timeout=5)
+            time.sleep(0.8)
+            tweets = self._articulos_timeline()
+            for tweet in tweets[:8]:
                 try:
                     if self._es_tweet_fijado(tweet):
                         continue
@@ -6492,23 +6867,59 @@ try {
         except Exception as e:
             logger.error(f"Error subiendo imagen: {e}")
     
+    def _retweet_marcado_ui_nueva(self, ambito) -> bool:
+        """True si el boton de repost de `ambito` esta en estado reposteado.
+
+        UI nueva: `[data-engagement-action='retweet'] button` con
+        `aria-pressed='true'` (o aria-label con Undo/Reposted/Reposteado).
+        Nunca lanza.
+        """
+        try:
+            botones = ambito.find_elements(
+                By.CSS_SELECTOR, "[data-engagement-action='retweet'] button"
+            )
+        except Exception:
+            botones = []
+        if not botones:
+            try:
+                botones = ambito.find_elements(By.CSS_SELECTOR, "button")
+            except Exception:
+                botones = []
+        for btn in botones or []:
+            try:
+                if not btn.is_displayed():
+                    continue
+                if (btn.get_attribute("aria-pressed") or "").strip().lower() == "true":
+                    return True
+                aria = (btn.get_attribute("aria-label") or "").strip().lower()
+                if aria and any(
+                    k in aria
+                    for k in (
+                        "undo repost",
+                        "unrepost",
+                        "reposted",
+                        "reposteado",
+                        "deshacer",
+                    )
+                ):
+                    return True
+            except Exception:
+                continue
+        return False
+
     def _esperar_rt_confirmado(self, timeout: int = 12) -> bool:
         """True si el tweet objetivo quedo retwitteado.
 
         Tras aplicar el RT, X cambia el boton `[data-testid='retweet']` por
-        `[data-testid='unretweet']`. Se revisa SOLO el primer `article` (en una
-        pagina de status es el tweet objetivo) para no confundirlo con
-        respuestas de la conversacion ya retwitteadas.
+        `[data-testid='unretweet']` (UI clasica) o `aria-pressed='true'` (UI
+        nueva). Se revisa SOLO el primer `article` (en una pagina de status es
+        el tweet objetivo) para no confundirlo con respuestas ya retwitteadas.
         """
         fin = time.time() + timeout
         while time.time() < fin:
             try:
-                articulos = self.driver.find_elements(
-                    By.CSS_SELECTOR, "article[data-testid='tweet']"
-                )
-                if articulos:
-                    if articulos[0].find_elements(By.CSS_SELECTOR, "[data-testid='unretweet']"):
-                        return True
+                if self._unretweet_visible():
+                    return True
             except Exception:
                 pass
             time.sleep(0.5)
@@ -6520,9 +6931,21 @@ try {
         Se revisa SOLO el primer `article` (en una pagina de status es el tweet
         objetivo) para no confundirlo con respuestas ya retwitteadas; si no hay
         ningun `article` (variante A/B del DOM) se cae a la pagina completa.
+        Soporta UI clasica (`[data-testid='unretweet']`) y UI nueva
+        (`aria-pressed='true'` / aria-label Undo repost).
         Nunca lanza: ante cualquier error devuelve False.
         """
         try:
+            if self._es_ui_nueva():
+                articulo = self._primer_article_con_texto()
+                ambitos = []
+                if articulo is not None:
+                    ambitos.append(articulo)
+                ambitos.append(self.driver)
+                for ambito in ambitos:
+                    if self._retweet_marcado_ui_nueva(ambito):
+                        return True
+                return False
             articulos = self.driver.find_elements(
                 By.CSS_SELECTOR, "article[data-testid='tweet']"
             )
@@ -6558,13 +6981,73 @@ try {
         ),
     )
 
+    def _buscar_boton_retweet_ui_nueva(self):
+        """Boton de repost de la UI nueva en el tweet objetivo (None si no)."""
+        articulo = None
+        try:
+            articulo = self._primer_article_con_texto()
+        except Exception:
+            articulo = None
+        ambitos = []
+        if articulo is not None:
+            ambitos.append(articulo)
+        ambitos.append(self.driver)
+        for ambito in ambitos:
+            try:
+                botones = ambito.find_elements(
+                    By.CSS_SELECTOR, "[data-engagement-action='retweet'] button"
+                )
+            except Exception:
+                botones = []
+            for btn in botones or []:
+                try:
+                    if not btn.is_displayed() or not btn.is_enabled():
+                        continue
+                    if (btn.get_attribute("aria-pressed") or "").lower() == "true":
+                        continue
+                    aria = (btn.get_attribute("aria-label") or "").lower()
+                    if any(k in aria for k in ("undo repost", "unrepost")):
+                        continue
+                    return btn
+                except Exception:
+                    continue
+            # Respaldo por aria-label si data-engagement-action cambia.
+            try:
+                botones = ambito.find_elements(By.CSS_SELECTOR, "button")
+            except Exception:
+                botones = []
+            for btn in botones or []:
+                try:
+                    if not btn.is_displayed() or not btn.is_enabled():
+                        continue
+                    aria = (btn.get_attribute("aria-label") or "").lower()
+                    if (
+                        aria
+                        and (
+                            "repost" in aria
+                            or "retweet" in aria
+                            or "repostear" in aria
+                        )
+                        and not any(k in aria for k in ("undo", "unrepost"))
+                    ):
+                        return btn
+                except Exception:
+                    continue
+        return None
+
     def _buscar_boton_retweet(self):
         """Devuelve el boton de RT visible (o None) SIN esperar.
 
-        Prueba, en orden: `[data-testid='retweet']`, `[data-testid='repost']`,
-        el aria-label "Repost"/"Repostear"/"Retweet" y el texto visible
-        equivalente. Nunca lanza.
+        Prueba, en orden: la UI nueva (`data-engagement-action='retweet'` /
+        aria-label con Repost/Retweet), `[data-testid='retweet']`,
+        `[data-testid='repost']`, el aria-label "Repost"/"Repostear"/"Retweet"
+        y el texto visible equivalente. Nunca lanza.
         """
+        if self._es_ui_nueva():
+            btn = self._buscar_boton_retweet_ui_nueva()
+            if btn is not None:
+                logger.info("Boton Retweet (UI nueva) encontrado")
+                return btn
         for by, sel in self._RETWEET_SELECTORES:
             try:
                 for btn in self.driver.find_elements(by, sel):
@@ -6575,17 +7058,198 @@ try {
                 continue
         return None
 
+    def _abrir_menu_retweet_ui_nueva(self, rt_btn, timeout: float = 6.0) -> bool:
+        """Abre el menu de Repost/Quote de la UI nueva (con reintento).
+
+        La SPA nueva puede tardar en hidratar tras `get`: un clic inmediato por
+        JS se pierde y el menu nunca aparece (fallo real en la cita tras
+        navegar). Aqui se hace scroll + clic y se verifica que aparezca algun
+        `[role='menuitem']` Repost/Quote; si no, se re-busca el boton y se
+        reintenta el clic hasta `timeout`s. Nunca lanza.
+        """
+        fin = time.time() + max(0.5, float(timeout))
+        boton = rt_btn
+        while time.time() < fin:
+            try:
+                if boton is not None:
+                    self.driver.execute_script(
+                        "arguments[0].scrollIntoView({block: 'center'});", boton
+                    )
+            except Exception:
+                pass
+            try:
+                if boton is not None:
+                    self.driver.execute_script("arguments[0].click();", boton)
+            except Exception:
+                try:
+                    boton.click()
+                except Exception:
+                    pass
+            fin_corto = min(fin, time.time() + 1.2)
+            while time.time() < fin_corto:
+                try:
+                    for item in self.driver.find_elements(
+                        By.CSS_SELECTOR, "[role='menuitem']"
+                    ):
+                        try:
+                            if not item.is_displayed():
+                                continue
+                            texto = self._texto_visible_elemento(item).strip().lower()
+                        except Exception:
+                            continue
+                        if texto in (
+                            "repost",
+                            "repostear",
+                            "retweet",
+                            "quote",
+                            "citar",
+                        ):
+                            return True
+                except Exception:
+                    pass
+                time.sleep(0.15)
+            # Re-buscar el boton (React pudo re-renderizarlo) y reintentar.
+            try:
+                nuevo = self._buscar_boton_retweet_ui_nueva()
+                if nuevo is not None:
+                    boton = nuevo
+            except Exception:
+                pass
+        return False
+
+    def _buscar_opcion_repost_ui_nueva(self, timeout: float = 5.0):
+        """Opcion 'Repost/Retweet' del menu de la UI nueva (None si no)."""
+        fin = time.time() + max(0.3, float(timeout))
+        while True:
+            try:
+                for item in self.driver.find_elements(
+                    By.CSS_SELECTOR, "[role='menuitem']"
+                ):
+                    try:
+                        if not item.is_displayed():
+                            continue
+                        texto = self._texto_visible_elemento(item).strip().lower()
+                    except Exception:
+                        continue
+                    if texto in ("repost", "repostear", "retweet"):
+                        return item
+            except Exception:
+                pass
+            if time.time() >= fin:
+                return None
+            time.sleep(0.25)
+
+    def _boton_like_ui_nueva(self):
+        """Boton de like de la UI nueva (tweet objetivo) o None."""
+        ambito = None
+        try:
+            ambito = self._primer_article_con_texto()
+        except Exception:
+            ambito = None
+        for raiz in ([ambito, self.driver] if ambito is not None else [self.driver]):
+            try:
+                botones = raiz.find_elements(
+                    By.CSS_SELECTOR, "[data-engagement-action='like'] button"
+                )
+            except Exception:
+                botones = []
+            for btn in botones or []:
+                try:
+                    if btn.is_displayed():
+                        return btn
+                except Exception:
+                    continue
+            try:
+                botones = raiz.find_elements(By.CSS_SELECTOR, "button")
+            except Exception:
+                botones = []
+            for btn in botones or []:
+                try:
+                    if not btn.is_displayed():
+                        continue
+                    aria = (btn.get_attribute("aria-label") or "").strip().lower()
+                    if (
+                        aria
+                        and (
+                            " like" in aria
+                            or aria.startswith("like")
+                            or "me gusta" in aria
+                        )
+                        and "reply" not in aria
+                        and "repost" not in aria
+                    ):
+                        return btn
+                except Exception:
+                    continue
+        return None
+
+    @staticmethod
+    def _like_marcado(boton) -> bool:
+        """True si `boton` de like ya esta activo (aria-pressed/aria-label)."""
+        try:
+            if (boton.get_attribute("aria-pressed") or "").strip().lower() == "true":
+                return True
+        except Exception:
+            pass
+        try:
+            aria = (boton.get_attribute("aria-label") or "").strip().lower()
+            if any(k in aria for k in ("unlike", "liked", "te gusta", "quitar")):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _dar_like_ui_nueva(self) -> bool:
+        """Like idempotente en la UI nueva (aria-pressed/aria-label). Nunca lanza."""
+        try:
+            btn = None
+            fin = time.time() + 10
+            while time.time() < fin:
+                btn = self._boton_like_ui_nueva()
+                if btn is not None:
+                    break
+                time.sleep(0.3)
+            if btn is None:
+                logger.warning("No aparecio el boton de like (UI nueva)")
+                return False
+            if self._like_marcado(btn):
+                logger.info("el tweet ya tenía like; no se toca")
+                return True
+            for intento in range(2):
+                try:
+                    self.driver.execute_script("arguments[0].click();", btn)
+                except Exception as e:
+                    logger.warning(f"Fallo el clic de like UI nueva (intento {intento + 1}): {e}")
+                time.sleep(random.uniform(0.4, 0.8))
+                btn2 = self._boton_like_ui_nueva()
+                if btn2 is not None and self._like_marcado(btn2):
+                    logger.info("Like registrado en el tweet (UI nueva)")
+                    return True
+                if intento == 0:
+                    logger.warning("El like no registro; reintentando UNA vez")
+                    btn = btn2 or btn
+            logger.warning("El like no se pudo confirmar tras 2 intentos")
+            return False
+        except Exception as e:
+            logger.warning(f"No se pudo dar like: {e}")
+            return False
+
     def _tweet_ya_tiene_like(self) -> bool:
         """True si el tweet de la pagina actual ya tiene like (NO navega).
 
         En X el boton cambia de estado: sin like suele ser
         `[data-testid='like']` y con like `[data-testid='unlike']`; algunas
-        versiones mantienen el testid `like` con `aria-pressed='true'`. Se
-        soportan AMBOS casos. Nunca lanza: ante cualquier error devuelve False.
+        versiones mantienen el testid `like` con `aria-pressed='true'`. La UI
+        nueva usa `[data-engagement-action='like'] button` con aria-pressed.
+        Se soportan TODOS los casos. Nunca lanza: ante cualquier error devuelve
+        False.
         """
         try:
             if self.driver is None:
                 return False
+            if self._es_ui_nueva():
+                btn = self._boton_like_ui_nueva()
+                return bool(btn is not None and self._like_marcado(btn))
             if self.driver.find_elements(By.CSS_SELECTOR, "[data-testid='unlike']"):
                 return True
             for btn in self.driver.find_elements(By.CSS_SELECTOR, "[data-testid='like']"):
@@ -6615,6 +7279,9 @@ try {
         try:
             if self.driver is None:
                 return False
+
+            if self._es_ui_nueva():
+                return self._dar_like_ui_nueva()
 
             if self._tweet_ya_tiene_like():
                 logger.info("el tweet ya tenía like; no se toca")
@@ -6850,7 +7517,14 @@ try {
                                 raise Exception(
                                     motivo or "boton de retweet no encontrado (carga lenta o cambio de interfaz)"
                                 )
-                rt_btn.click()
+                if self._es_ui_nueva():
+                    if not self._abrir_menu_retweet_ui_nueva(rt_btn, timeout=6):
+                        raise Exception(
+                            "No se pudo abrir el menu de retweet (Repost/Quote) "
+                            "en la UI nueva"
+                        )
+                else:
+                    rt_btn.click()
                 # `_buscar_opcion_quote`/`retweetConfirm` ya esperan el menu.
                 time.sleep(0.1)
 
@@ -6882,7 +7556,12 @@ try {
                     )
                     self._pausa_humana()
 
-                    publicar_btn = self._buscar_boton_post()
+                    publicar_btn = self._boton_publicar_listo(texto=mensaje)
+                    if publicar_btn is None:
+                        raise Exception(
+                            "boton Post deshabilitado: el texto no quedo "
+                            "registrado en el editor (la cita NO se publico)"
+                        )
                     self.driver.execute_script("arguments[0].click();", publicar_btn)
                     
                     # Verificacion real: no contar exito solo por hacer clic.
@@ -6900,9 +7579,16 @@ try {
                                 self._obtener_enlace_toast_click()
                             )
                 else:
-                    rt_option = WebDriverWait(self.driver, 5).until(
-                        EC.element_to_be_clickable((By.CSS_SELECTOR, "[data-testid='retweetConfirm']"))
-                    )
+                    if self._es_ui_nueva():
+                        rt_option = self._buscar_opcion_repost_ui_nueva(timeout=5)
+                        if rt_option is None:
+                            raise Exception(
+                                "No se encontro la opcion 'Repost'/'Retweet' en el menu"
+                            )
+                    else:
+                        rt_option = WebDriverWait(self.driver, 5).until(
+                            EC.element_to_be_clickable((By.CSS_SELECTOR, "[data-testid='retweetConfirm']"))
+                        )
                     self.driver.execute_script("arguments[0].click();", rt_option)
                     
                     # Verificacion real: el boton del tweet objetivo debe pasar
@@ -6915,6 +7601,18 @@ try {
                 time.sleep(0.05)
                 
                 if dar_like:
+                    # UI nueva: tras citar la URL es /compose/post?quote_tweet_id
+                    # (no la pagina del ancla); volver al ancla para que el like
+                    # caiga en el tweet correcto y no en otro del timeline.
+                    if self._es_ui_nueva():
+                        try:
+                            actual = (self.driver.current_url or "").lower()
+                            if url.split("?")[0].rstrip("/").lower() not in actual:
+                                self._get_acotado(url)
+                                time.sleep(0.3)
+                                self._esperar_article_tweet(8)
+                        except Exception:
+                            pass
                     # Idempotente: si la cuenta ya tiene like en este tweet NO
                     # se toca (antes se clicaba a ciegas y podia QUITARLO). El
                     # fallo del like no tumba el RT/cita ya confirmado.
@@ -7049,13 +7747,17 @@ try {
                 # cargando; las esperas explicitas de elementos deciden.
                 logger.warning(f"Carga lenta de {url}; sigo con esperas explicitas")
 
-            try:
-                WebDriverWait(self.driver, 15).until(
-                    EC.presence_of_element_located(
-                        (By.CSS_SELECTOR, "article[data-testid='tweet']")
-                    )
-                )
-            except TimeoutException:
+            fin_espera = time.time() + 15
+            articulo_listo = False
+            while time.time() < fin_espera:
+                try:
+                    if self._articulos_timeline():
+                        articulo_listo = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.3)
+            if not articulo_listo:
                 self.ultimo_error = "el tweet no cargo (timeout esperando el articulo)"
                 logger.warning(f"{self.ultimo_error}: {url}")
                 return False
@@ -7293,7 +7995,7 @@ try {
             self.driver.get(f"{self.base_url}/search?q={cliente}&src=typed_query&f=live")
             time.sleep(4)
             
-            tweets = self.driver.find_elements(By.CSS_SELECTOR, "article[data-testid='tweet']")
+            tweets = self._articulos_timeline()
             
             for tweet in tweets[:20]:
                 try:

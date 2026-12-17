@@ -27,9 +27,11 @@ Nunca se registran contraseñas, tokens, cookies completas, prompts ni la
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import os
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,13 +70,17 @@ from core.app_imagenes import leer_imagen, nombre_seguro  # noqa: E402
 from core.config import resolver_ruta, settings  # noqa: E402
 from core.models import (  # noqa: E402
     AppAsignacion,
+    AppCampana,
+    AppCampanaAccion,
     AppConfig,
     AppEvento,
     AppUsuario,
     Cuenta,
+    RegistroAccion,
 )
 from core import app_releases  # noqa: E402
 
+from api.admin import router as admin_router  # noqa: E402
 from api.deps import (  # noqa: E402
     get_db,
     limpiar_intentos,
@@ -83,6 +89,7 @@ from api.deps import (  # noqa: E402
     verificar_rate_limit,
 )
 from api.schemas import (  # noqa: E402
+    CampanaRequest,
     EventoRequest,
     LoginRequest,
     SuspenderCuentasRequest,
@@ -122,6 +129,7 @@ app = FastAPI(
     description="API del ejecutable MWX APP (login, campaña, imágenes, IA).",
     lifespan=_lifespan,
 )
+app.include_router(admin_router)
 
 
 # ---------------------------------------------------------------------------
@@ -184,6 +192,19 @@ def _lista_json(valor: Any) -> list:
     return []
 
 
+def _dict_json(valor: Any) -> dict:
+    """Parsea un campo Text JSON a dict (tolera dict nativo y basura)."""
+    if isinstance(valor, dict):
+        return dict(valor)
+    if isinstance(valor, str) and valor.strip():
+        try:
+            datos = json.loads(valor)
+        except (TypeError, ValueError):
+            return {}
+        return dict(datos) if isinstance(datos, dict) else {}
+    return {}
+
+
 def _entero(valor: Any, defecto: int) -> int:
     try:
         if valor is None or valor == "":
@@ -204,15 +225,25 @@ def _normalizar_plataforma(plataforma: Any) -> str:
     return texto or "windows"
 
 
-def _es_app_branding(app: Any) -> bool:
-    """True si el query param ``app`` pide el ejecutable MWX BRANDING.
+def _app_release_especial(app: Any) -> str:
+    """App especial pedida en el query param ``app`` (``""`` = MWX APP).
 
-    Acepta ``branding``, ``mwx-branding`` y ``mwx_branding`` (mayúsculas,
-    espacios y guiones bajos incluidos). Cualquier otro valor -> False (MWX
-    APP, comportamiento histórico). Nunca lanza.
+    Acepta ``branding`` (``mwx-branding``/``mwx_branding``) y ``coordinador``
+    (``mwx-coordinador``/``mwx_coordinador``), sin distinguir mayúsculas,
+    espacios ni guiones bajos. Cualquier otro valor -> ``""`` (MWX APP). Nunca
+    lanza.
     """
     texto = _texto(app).strip().lower().replace("_", "-").replace(" ", "")
-    return "branding" in texto
+    if "branding" in texto:
+        return "branding"
+    if "coordinador" in texto:
+        return "coordinador"
+    return ""
+
+
+def _es_app_branding(app: Any) -> bool:
+    """True si el query param ``app`` pide el ejecutable MWX BRANDING."""
+    return _app_release_especial(app) == "branding"
 
 
 def _imagen_payload(item: Any) -> Optional[dict]:
@@ -243,6 +274,10 @@ def _campana_payload(config: Optional[AppConfig]) -> dict:
             "permitir_ajustes": False,
             "navegadores": 1,
             "sin_imagenes": True,
+            "reparto_modo": "numero",
+            "conteo_por_rol": {},
+            "imagenes_por_cuenta": -1,
+            "probabilidad_imagen": 100,
         }
 
     hashtags = [str(x).strip() for x in _lista_json(config.hashtags) if str(x).strip()]
@@ -256,6 +291,23 @@ def _campana_payload(config: Optional[AppConfig]) -> dict:
     sin_imagenes = getattr(config, "sin_imagenes", True)
     if sin_imagenes is None:
         sin_imagenes = True
+
+    reparto_modo = _texto(getattr(config, "reparto_modo", "numero")).lower()
+    if reparto_modo not in ("numero", "porcentaje"):
+        reparto_modo = "numero"
+    conteo_por_rol = _dict_json(getattr(config, "conteo_por_rol", "{}"))
+    imagenes_por_cuenta = _entero(
+        getattr(config, "imagenes_por_cuenta", -1), -1
+    )
+    if imagenes_por_cuenta < -1:
+        imagenes_por_cuenta = -1
+    probabilidad_imagen = max(
+        0,
+        min(
+            100,
+            _entero(getattr(config, "probabilidad_imagen", 100), 100),
+        ),
+    )
 
     return {
         "hashtags": hashtags,
@@ -273,6 +325,10 @@ def _campana_payload(config: Optional[AppConfig]) -> dict:
             1, min(3, _entero(getattr(config, "navegadores", 1), 1))
         ),
         "sin_imagenes": bool(sin_imagenes),
+        "reparto_modo": reparto_modo,
+        "conteo_por_rol": conteo_por_rol,
+        "imagenes_por_cuenta": imagenes_por_cuenta,
+        "probabilidad_imagen": probabilidad_imagen,
     }
 
 
@@ -447,8 +503,9 @@ def app_version(
     ``{"ok": True, "disponible": False, "version": ""}``. El cliente compara
     ``version`` con la suya para decidir si debe actualizarse antes del login.
     """
-    if _es_app_branding(app):
-        datos = app_releases.ultimo_release("branding")
+    app_especial = _app_release_especial(app)
+    if app_especial:
+        datos = app_releases.ultimo_release(app_especial)
     else:
         datos = app_releases.ultimo_release(_normalizar_plataforma(plataforma))
     if not datos.get("disponible"):
@@ -492,10 +549,11 @@ def app_descargar(
     existe. Nunca registra los bytes del paquete.
     """
     version_txt = _texto(version).strip()
+    app_especial = _app_release_especial(app)
     if version_txt:
         datos = app_releases.leer_release(version_txt)
-    elif _es_app_branding(app):
-        datos = app_releases.leer_release("", "branding")
+    elif app_especial:
+        datos = app_releases.leer_release("", app_especial)
     else:
         datos = app_releases.leer_release(
             "", _normalizar_plataforma(plataforma)
@@ -506,14 +564,21 @@ def app_descargar(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="actualización no disponible",
         )
-    es_branding = _es_app_branding(app) or (
-        app_releases.plataforma_de_version(datos.get("version")) == "branding"
+    clave_release = app_especial or app_releases.plataforma_de_version(
+        datos.get("version")
     )
-    if es_branding:
+    if clave_release == "branding":
         version_zip = _texto(datos.get("version"))
         if version_zip.startswith("branding-"):
             version_zip = version_zip[len("branding-"):]
         nombre_por_defecto = f"MWX-BRANDING-{version_zip or 'release'}.zip"
+    elif clave_release == "coordinador":
+        version_zip = _texto(datos.get("version"))
+        if version_zip.startswith("coordinador-"):
+            version_zip = version_zip[len("coordinador-"):]
+        nombre_por_defecto = (
+            f"MWX-COORDINADOR-{version_zip or 'release'}.zip"
+        )
     else:
         nombre_por_defecto = (
             f"MWX-APP-{_texto(datos.get('version')) or 'release'}.zip"
@@ -873,3 +938,167 @@ def registrar_evento(
             detail="no se pudo guardar el evento",
         )
     return {"ok": True}
+
+@app.post("/v1/campana")
+def registrar_campana(
+    datos: CampanaRequest,
+    usuario: AppUsuario = Depends(obtener_usuario_actual),
+    db=Depends(get_db),
+):
+    """Guarda el reporte de una campaña del ejecutable (Bearer).
+
+    El ejecutable envía el resumen y sus acciones exitosas. La misma
+    ``campana_id`` es idempotente: actualiza el resumen y las acciones
+    existentes no se duplican. Cada éxito también se inserta en
+    ``registro_acciones`` para que aparezca en Reportes como las campañas del
+    servidor. Devuelve ``{"ok", "campana_id", "acciones_guardadas",
+    "duplicadas", "total"}``.
+    """
+    resumen = datos.resumen if isinstance(datos.resumen, dict) else {}
+
+    campana_id = "".join(
+        caracter
+        for caracter in str(datos.campana_id or "").strip()
+        if caracter.isalnum() or caracter in ("-", "_")
+    )[:80]
+    if not campana_id:
+        campana_id = uuid.uuid4().hex
+
+    def _entero(clave: str) -> int:
+        try:
+            return max(0, int(resumen.get(clave) or 0))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    exitosas = _entero("exitosas")
+    fallidas = _entero("fallidas")
+    omitidas = _entero("omitidas")
+    total = _entero("total") or _entero("planificadas") or _entero(
+        "total_esperado"
+    )
+    navegadores = _entero("navegadores_usados") or _entero("navegadores")
+
+    def _fecha(valor):
+        texto = str(valor or "").strip()
+        if not texto:
+            return None
+        try:
+            if texto.endswith("Z"):
+                texto = texto[:-1] + "+00:00"
+            fecha = datetime.fromisoformat(texto)
+            if fecha.tzinfo is not None:
+                fecha = fecha.astimezone(timezone.utc).replace(tzinfo=None)
+            return fecha
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    existente = (
+        db.query(AppCampana)
+        .filter(AppCampana.campana_id == campana_id)
+        .first()
+    )
+    if existente is not None and existente.usuario_id not in (None, usuario.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="campaña de otro usuario",
+        )
+
+    if existente is None:
+        existente = AppCampana(
+            campana_id=campana_id,
+            usuario_id=usuario.id,
+            usuario=str(usuario.username or "")[:100],
+        )
+        db.add(existente)
+
+    existente.machine_id = str(datos.machine_id or "")[:120]
+    existente.inicio = _fecha(datos.inicio) or existente.inicio
+    existente.fin = _fecha(datos.fin) or existente.fin
+    existente.exitosas = exitosas
+    existente.fallidas = fallidas
+    existente.omitidas = omitidas
+    existente.total = total
+    existente.navegadores = navegadores
+    try:
+        existente.resumen = json.dumps(resumen, ensure_ascii=False)[:10000]
+    except (TypeError, ValueError):
+        existente.resumen = "{}"
+
+    try:
+        from core.registro import normalizar_rol_cuota
+
+        normalizar_rol = normalizar_rol_cuota
+    except Exception:
+        normalizar_rol = lambda valor: str(valor or "").strip().lower()
+
+    guardadas = 0
+    duplicadas = 0
+    for accion in datos.acciones or []:
+        if not bool(getattr(accion, "ok", False)):
+            continue
+        cuenta = str(getattr(accion, "cuenta", "") or "").strip()[:100]
+        if not cuenta:
+            continue
+        rol = str(getattr(accion, "rol", "") or "").strip()
+        rol = (normalizar_rol(rol) or rol or "post")[:30]
+        url = str(getattr(accion, "url", "") or "").strip()[:4000]
+        detalle = str(getattr(accion, "detalle", "") or "").strip()[:500]
+        try:
+            indice = int(getattr(accion, "indice", 0) or 0)
+        except (TypeError, ValueError, OverflowError):
+            indice = 0
+        hora_txt = str(getattr(accion, "hora", "") or "").strip()
+        clave = hashlib.sha256(
+            f"{campana_id}|{indice}|{cuenta}|{rol}|{url}|{hora_txt}".encode(
+                "utf-8", "ignore"
+            )
+        ).hexdigest()
+        if (
+            db.query(AppCampanaAccion)
+            .filter(AppCampanaAccion.clave == clave)
+            .first()
+            is not None
+        ):
+            duplicadas += 1
+            continue
+        db.add(
+            AppCampanaAccion(
+                campana_id=campana_id,
+                usuario_id=usuario.id,
+                cuenta=cuenta,
+                rol=rol,
+                url=url,
+                detalle=detalle,
+                hora=_fecha(hora_txt),
+                clave=clave,
+            )
+        )
+        db.add(
+            RegistroAccion(
+                usuario=cuenta,
+                tipo=rol,
+                estado="exito",
+                url_publicacion=url,
+                detalle=(
+                    f"MWX APP · {str(usuario.username or '')[:100]} · "
+                    f"campaña {campana_id}"
+                ),
+            )
+        )
+        guardadas += 1
+
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="no se pudo guardar la campaña",
+        )
+    return {
+        "ok": True,
+        "campana_id": campana_id,
+        "acciones_guardadas": guardadas,
+        "duplicadas": duplicadas,
+        "total": total,
+    }

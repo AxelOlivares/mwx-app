@@ -4246,16 +4246,20 @@ def _por_seccion_local():
             if not f.get("pausada") and not f.get("verificacion")
         }
     ]
-    seleccion = st.multiselect(
-        f"Cuentas de la sección (máx. {len(etiquetas)})",
-        etiquetas,
-        default=default_etiquetas,
-        key=clave_cuentas,
-        help=(
-            "Por defecto entran TODAS las que tienen sesión y no están "
-            "pausadas/en verificación. Puedes quitar o agregar cuentas."
-        ),
-    )
+    with st.expander(
+        f"👥 Ajustar cuentas ({len(default_etiquetas)} listas, todas por defecto)",
+        expanded=False,
+    ):
+        seleccion = st.multiselect(
+            f"Cuentas de la sección (máx. {len(etiquetas)})",
+            etiquetas,
+            default=default_etiquetas,
+            key=clave_cuentas,
+            help=(
+                "Por defecto entran TODAS las que tienen sesión y no están "
+                "pausadas/en verificación. Puedes quitar o agregar cuentas."
+            ),
+        )
     usuarios_sel = [
         etiqueta_por_usuario[etiqueta]
         for etiqueta in seleccion
@@ -4551,16 +4555,31 @@ def render(usuario: dict):
         "RT con cita masivo, estrategia de tiers y activación por sección en local",
     )
 
-    st.info(
-        f"Configuración recomendada ya fija: **{NAVEGADORES_RECOMENDADOS} "
-        f"navegadores**, 12 trabajadores, modo pestaña persistente y pausa "
-        f"anti-spam. Solo cambia algo en «⚙️ Opciones avanzadas» si hace "
-        f"falta (en Railway NO conviene pasar de 3-4 navegadores: si Chrome "
-        f"crashea, la campaña se frena; `MAX_BROWSERS={settings.max_browsers}`). "
-        f"Headless: **{settings.headless}**. "
-        f"Para activar una SECCIÓN completa en tu laptop (sin exigir Tier 1) "
-        f"usa la pestaña **🏛️ Por sección (local)**."
+    st.markdown(
+        f"""
+        <div class="mw-hero__chips">
+            <span class="mw-chip mw-chip--accent">⚙️ {NAVEGADORES_RECOMENDADOS} navegadores</span>
+            <span class="mw-chip">12 trabajadores</span>
+            <span class="mw-chip">Pestaña persistente</span>
+            <span class="mw-chip">Headless: {settings.headless}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
+    with st.expander("Qué cambiar si algo falla (opciones avanzadas)"):
+        st.markdown(
+            f"""
+            La configuración recomendada ya viene fija y solo se cambia en
+            «⚙️ Opciones avanzadas» si hace falta.
+
+            - En Railway **no conviene pasar de 3-4 navegadores**: si Chrome
+              se cae, la campaña se frena (`MAX_BROWSERS={settings.max_browsers}`).
+            - Para activar una **sección completa** en tu laptop, sin exigir
+              Tier 1, usa la pestaña **🏛️ Por sección (local)**.
+            - Si X pide verificación, la cuenta se aparta sola en el cajón de
+              verificación y la campaña sigue con las demás.
+            """
+        )
 
     tabs = st.tabs([
         "🎯 Cita masiva",

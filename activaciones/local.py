@@ -747,7 +747,7 @@ def _contar_usados(usuarios) -> dict:
 
 def _construir_plan(
     selected, roles, acciones_por_cuenta, usados, limite, urls,
-    roles_por_usuario=None, conteo_por_rol=None,
+    roles_por_usuario=None, conteo_por_rol=None, imagenes_por_cuenta=None,
 ) -> dict:
     """Construye el plan round-robin y aplica la cuota diaria por cuenta.
 
@@ -771,6 +771,17 @@ def _construir_plan(
     plan_por_cuenta, cupos, omitidas_cuota = {}, {}, []
     mapa_roles = roles_por_usuario if isinstance(roles_por_usuario, dict) else {}
     conteo = _normalizar_conteo_por_rol(conteo_por_rol)
+    # `imagenes_por_cuenta` (nuevo, al final): cantidad EXACTA de posts (rol
+    # hashtags) con imagen por cuenta. None = comportamiento historico (la
+    # imagen se decide al ejecutar con `probabilidad_imagen`).
+    imagenes_exactas = None
+    if imagenes_por_cuenta is not None:
+        try:
+            imagenes_exactas = int(imagenes_por_cuenta)
+        except (TypeError, ValueError):
+            imagenes_exactas = None
+        if imagenes_exactas is not None and imagenes_exactas < 0:
+            imagenes_exactas = None
     for cuenta in selected:
         usuario = str(cuenta.get("usuario") or "")
         roles_cuenta = mapa_roles.get(usuario)
@@ -815,6 +826,7 @@ def _construir_plan(
             for indice in range(max(0, cantidad)):
                 secuencia.append(roles_cuenta[indice % len(roles_cuenta)])
         acciones = []
+        imagenes_restantes = imagenes_exactas
         for rol in secuencia:
             accion = {
                 "usuario": usuario,
@@ -828,6 +840,13 @@ def _construir_plan(
                 "texto": "",
                 "imagen": None,
             }
+            if rol == "hashtags" and imagenes_restantes is not None:
+                # True = este post lleva imagen; False = sin imagen.
+                if imagenes_restantes > 0:
+                    accion["imagen_marca"] = True
+                    imagenes_restantes -= 1
+                else:
+                    accion["imagen_marca"] = False
             acciones.append(accion)
         plan_por_cuenta[usuario] = acciones
 
@@ -1533,6 +1552,7 @@ def _resumen_inicial(limite_dia, acciones_por_cuenta, duracion_min,
         "recortadas": 0,
         "por_cuenta": {},
         "eventos": [],
+        "eventos_reporte": [],
         "imagenes_disponibles": int(imagenes_disponibles),
         "probabilidad_imagen": probabilidad_imagen,
         "sin_imagenes": int(imagenes_disponibles) <= 0,
@@ -2272,7 +2292,13 @@ def _ejecutar_accion_local(bot, accion, usuario, rol, urls_lista,
     ok = False
     try:
         if rol == "hashtags":
-            imagen = _elegir_imagen(imagenes_lista, probabilidad)
+            marca_imagen = accion.get("imagen_marca")
+            if marca_imagen is True:
+                imagen = random.choice(imagenes_lista) if imagenes_lista else ""
+            elif marca_imagen is False:
+                imagen = ""
+            else:
+                imagen = _elegir_imagen(imagenes_lista, probabilidad)
             accion["imagen"] = imagen or None
             extra_perfil = _kwargs_perfil_rapido(
                 bot.publicar_tweet, capturar_url
@@ -2495,6 +2521,7 @@ def ejecutar_campana_local(
     navegadores: int = 1,
     secciones=None,
     conteo_por_rol=None,
+    imagenes_por_cuenta=None,
 ) -> dict:
     """Ejecuta la campana LOCAL secuencial (ver docstring del modulo).
 
@@ -2542,6 +2569,8 @@ def ejecutar_campana_local(
       como reparto (el total se recorta al tope diario y a 49). Los roles se
       intercalan para no publicar rafagas del mismo tipo. ``None`` = plan
       alternado historico.
+    * ``imagenes_por_cuenta`` (None): cantidad EXACTA de posts (hashtags) con
+      imagen por cuenta (>=0); None = historico (``probabilidad_imagen``).
     """
     usar_proxy = bool(usar_proxy)
     captcha_seg = max(0, _a_int(esperar_captcha_seg, 0))
@@ -2549,6 +2578,12 @@ def ejecutar_campana_local(
     pais_proxies = str(proxies_pais or "mexico").strip() or "mexico"
     secciones_norm = _normalizar_secciones_local(secciones)
     conteo = _normalizar_conteo_por_rol(conteo_por_rol)
+    imagenes_exactas = None
+    if imagenes_por_cuenta is not None:
+        try:
+            imagenes_exactas = max(0, min(49, int(imagenes_por_cuenta)))
+        except (TypeError, ValueError):
+            imagenes_exactas = None
     t_inicio = time.monotonic()
 
     limite = limite_dia
@@ -2614,6 +2649,7 @@ def ejecutar_campana_local(
     resumen["navegadores"] = navegadores_n
     resumen["secciones"] = list(secciones_norm or [])
     resumen["conteo_por_rol"] = dict(conteo)
+    resumen["imagenes_por_cuenta"] = imagenes_exactas
 
     # Copia runtime de `_ENV_LOCAL` (el dict original queda intacto: los tests
     # lo leen). Sin proxy = valores historicos exactos.
@@ -2811,6 +2847,7 @@ def ejecutar_campana_local(
                     selected, roles, acciones, usados, limite, urls_lista,
                     roles_por_usuario=roles_por_usuario,
                     conteo_por_rol=conteo or None,
+                    imagenes_por_cuenta=imagenes_exactas,
                 )
                 plan = construido["plan"]
                 resumen["omitidas_por_cuota"] = len(construido["omitidas_cuota"])
@@ -3433,18 +3470,21 @@ def ejecutar_campana_local(
                                     nav_fila["exitosas"] += 1
                                 else:
                                     nav_fila["fallidas"] += 1
+                                evento_campana = {
+                                    "usuario": usuario,
+                                    "rol": rol,
+                                    "ok": bool(ok),
+                                    "detalle": (detalle or "")[:200],
+                                    "url": url_publicada,
+                                    "hora": datetime.now().isoformat(
+                                        timespec="seconds"
+                                    ),
+                                }
                                 if len(eventos) < 200:
-                                    eventos.append(
-                                        {
-                                            "usuario": usuario,
-                                            "rol": rol,
-                                            "ok": bool(ok),
-                                            "detalle": (detalle or "")[:200],
-                                            "url": url_publicada,
-                                            "hora": datetime.now().isoformat(
-                                                timespec="seconds"
-                                            ),
-                                        }
+                                    eventos.append(evento_campana)
+                                if len(resumen["eventos_reporte"]) < 5000:
+                                    resumen["eventos_reporte"].append(
+                                        dict(evento_campana)
                                     )
                                 _registrar_accion(
                                     usuario,
@@ -3723,6 +3763,8 @@ def ejecutar_campana_local(
                     }
                     if len(eventos) < 200:
                         eventos.append(evento)
+                    if len(resumen["eventos_reporte"]) < 5000:
+                        resumen["eventos_reporte"].append(dict(evento))
 
                     _registrar_accion(
                         usuario,

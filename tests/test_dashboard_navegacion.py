@@ -1185,8 +1185,8 @@ def run(check):
         len(en_categorias) == len(set(en_categorias)),
     )
     check(
-        "navegacion: la operacion por defecto (Alertas) existe",
-        default in opciones and default == "🚨 Alertas",
+        "navegacion: la operacion por defecto (Inicio) existe",
+        default in opciones and default == "🏠 Inicio",
     )
     check(
         "navegacion: Cuentas y Admin quedan en la categoria de datos",
@@ -1199,9 +1199,9 @@ def run(check):
 
     fuente_app = (RAIZ / "web" / "app.py").read_text(encoding="utf-8")
     check(
-        "navegacion: quedan 17 operaciones base visibles y sin lineas "
+        "navegacion: quedan 13 operaciones base visibles y sin lineas "
         "comentadas de ocultamiento",
-        len(opciones) == 17
+        len(opciones) == 13
         and "OCULTO" not in fuente_app
         and not any(
             linea.strip().startswith('# "') for linea in fuente_app.splitlines()

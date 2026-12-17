@@ -430,14 +430,14 @@ def _reporte_html_local(
         "</head>\n<body>\n"
         '<div class="hoja">\n'
         '<div class="marca">\n'
-        "<h1>MW Group</h1>\n"
+        "<h1>MWX</h1>\n"
         "<p>Reporte de acciones realizadas</p>\n"
         "</div>\n"
         f"{bloque_datos}\n"
         "<table>\n<thead><tr><th>Tipo de acción</th>"
         "<th>Publicación</th><th>Cantidad</th></tr></thead>\n"
         f"<tbody>\n{cuerpo}\n</tbody>\n</table>\n"
-        '<div class="pie">Reporte generado por MW Group.</div>\n'
+        '<div class="pie">Reporte generado por MWX.</div>\n'
         "</div>\n</body>\n</html>\n"
     )
 

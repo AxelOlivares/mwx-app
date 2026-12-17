@@ -92,6 +92,21 @@ _LEEME = (
     '"Mas informacion" > "Ejecutar de todas formas".\r\n'
 )
 
+_NOMBRE_EXE_COORDINADOR = "mwx coordinador.exe"
+
+_LEEME_COORDINADOR = (
+    "MWX COORDINADOR\r\n"
+    "================\r\n"
+    "\r\n"
+    "1. Extrae TODO el contenido de este ZIP en una carpeta "
+    "(no lo ejecutes desde dentro del ZIP).\r\n"
+    '2. Abre "MWX COORDINADOR.exe".\r\n'
+    "3. Necesitas Internet para iniciar sesion con tu usuario coordinador y "
+    "administrar usuarios, cuentas y campanas de MWX APP.\r\n"
+    "4. Si Windows SmartScreen muestra una advertencia, elige "
+    '"Mas informacion" > "Ejecutar de todas formas".\r\n'
+)
+
 _LEEME_BRANDING = (
     "MWX BRANDING\r\n"
     "============\r\n"
@@ -108,6 +123,9 @@ _LEEME_BRANDING = (
 _PATRON_VERSION_ZIP = re.compile(r"^MWX-APP-(.+)\.zip$", re.IGNORECASE)
 _PATRON_VERSION_ZIP_BRANDING = re.compile(
     r"^MWX-BRANDING-(.+)\.zip$", re.IGNORECASE
+)
+_PATRON_VERSION_ZIP_COORDINADOR = re.compile(
+    r"^MWX-COORDINADOR-(.+)\.zip$", re.IGNORECASE
 )
 
 
@@ -203,7 +221,11 @@ def _version_desde_nombre(filename: str) -> str:
     `publicar_release`); "" si no coincide. Nunca lanza."""
     try:
         texto = _texto(filename)
-        for patron in (_PATRON_VERSION_ZIP_BRANDING, _PATRON_VERSION_ZIP):
+        for patron in (
+            _PATRON_VERSION_ZIP_COORDINADOR,
+            _PATRON_VERSION_ZIP_BRANDING,
+            _PATRON_VERSION_ZIP,
+        ):
             coincidencia = patron.match(texto)
             if coincidencia:
                 return _texto(coincidencia.group(1))
@@ -220,28 +242,47 @@ def _es_zip_branding(filename: str) -> bool:
         return False
 
 
-def _app_normalizada(app) -> str:
-    """Normaliza la app: `"branding"` o `"mwx_app"` (default historico).
+def _es_zip_coordinador(filename: str) -> bool:
+    """True si el nombre es `MWX-COORDINADOR-<version>.zip`."""
+    try:
+        return bool(_PATRON_VERSION_ZIP_COORDINADOR.match(_texto(filename)))
+    except Exception:
+        return False
 
-    Acepta `branding`, `mwx-branding`, `mwx_branding` y variantes con espacios
-    o mayusculas. Cualquier otro valor (incluido None/"") -> `"mwx_app"`.
+
+def _app_normalizada(app) -> str:
+    """Normaliza la app: `"branding"`, `"coordinador"` o `"mwx_app"` (default).
+
+    Acepta `branding`/`mwx-branding`/`mwx_branding` y
+    `coordinador`/`mwx-coordinador`/`mwx_coordinador` con espacios o
+    mayusculas. Cualquier otro valor (incluido None/"") -> `"mwx_app"`.
     Nunca lanza."""
     texto = _texto(app).lower().replace(" ", "").replace("_", "-")
-    return "branding" if "branding" in texto else "mwx_app"
+    if "branding" in texto:
+        return "branding"
+    if "coordinador" in texto:
+        return "coordinador"
+    return "mwx_app"
 
 
-def _version_branding(version) -> str:
-    """Version de branding con el prefijo unico: `1.0.0` -> `branding-1.0.0`.
-
-    Si ya trae el prefijo (sin distinguir mayusculas) lo conserva una sola vez
-    en minusculas; recorta el resultado final a 50 caracteres. "" si la version
-    viene vacia. Nunca lanza."""
+def _version_con_prefijo(version, prefijo: str) -> str:
+    """Version con el prefijo unico (`branding-`/`coordinador-`)."""
     texto = _texto(version).replace(" ", "")
     if not texto:
         return ""
-    if texto.lower().startswith("branding-"):
-        texto = texto[len("branding-"):]
-    return ("branding-" + texto)[:50]
+    if texto.lower().startswith(prefijo):
+        texto = texto[len(prefijo):]
+    return (prefijo + texto)[:50]
+
+
+def _version_branding(version) -> str:
+    """Version de branding con el prefijo unico: `1.0.0` -> `branding-1.0.0`."""
+    return _version_con_prefijo(version, "branding-")
+
+
+def _version_coordinador(version) -> str:
+    """Version de coordinador: `1.0.0` -> `coordinador-1.0.0`."""
+    return _version_con_prefijo(version, "coordinador-")
 
 
 def _es_zip(datos: bytes) -> bool:
@@ -274,6 +315,8 @@ def plataforma_de_version(version) -> str:
         return "windows"
     if "branding" in texto:
         return "branding"
+    if "coordinador" in texto:
+        return "coordinador"
     compacto = texto.replace("_", "-")
     if "mac-arm64" in compacto or "macarm64" in compacto:
         return "mac-arm64"
@@ -302,6 +345,8 @@ def _normalizar_plataforma(plataforma) -> str:
         return ""
     if "branding" in texto:
         return "branding"
+    if "coordinador" in texto:
+        return "coordinador"
     return plataforma_de_version(texto)
 
 
@@ -319,11 +364,14 @@ def _condicion_plataforma(AppRelease, plataforma):
 
     if clave == "branding":
         return AppRelease.version.ilike("branding%")
+    if clave == "coordinador":
+        return AppRelease.version.ilike("coordinador%")
     if clave == "windows":
         return not_(
             or_(
                 AppRelease.version.ilike("%mac%"),
                 AppRelease.version.ilike("branding%"),
+                AppRelease.version.ilike("coordinador%"),
             )
         )
     if clave == "mac-arm64":
@@ -351,9 +399,17 @@ def version_actual(app="mwx_app") -> str:
       (comportamiento historico).
 
     Nunca lanza."""
-    if _app_normalizada(app) == "branding":
+    app_txt = _app_normalizada(app)
+    if app_txt == "branding":
         try:
             from mwx_branding import __version__
+
+            return _texto(__version__)
+        except Exception:
+            return ""
+    if app_txt == "coordinador":
+        try:
+            from mwx_coordinador import __version__
 
             return _texto(__version__)
         except Exception:
@@ -409,6 +465,8 @@ def empaquetar_dist(
     try:
         if app_txt == "branding" and _texto(origen) == "dist/MWX APP":
             origen = "dist/MWX BRANDING"
+        if app_txt == "coordinador" and _texto(origen) == "dist/MWX APP":
+            origen = "dist/MWX COORDINADOR"
 
         origen_path = Path(_ruta(origen))
         if not origen_path.is_dir():
@@ -428,6 +486,11 @@ def empaquetar_dist(
             nombre_exe = _NOMBRE_EXE_BRANDING
             exe_visible = "MWX BRANDING.exe"
             leeme = _LEEME_BRANDING
+        elif app_txt == "coordinador":
+            filename = f"MWX-COORDINADOR-{version_txt}.zip"
+            nombre_exe = _NOMBRE_EXE_COORDINADOR
+            exe_visible = "MWX COORDINADOR.exe"
+            leeme = _LEEME_COORDINADOR
         else:
             filename = f"MWX-APP-{version_txt}.zip"
             nombre_exe = _NOMBRE_EXE
@@ -559,6 +622,8 @@ def publicar_release(
     app_txt = _app_normalizada(app)
     if app_txt == "branding":
         version_txt = _version_branding(version)
+    elif app_txt == "coordinador":
+        version_txt = _version_coordinador(version)
     else:
         version_txt = _texto(version)[:50]
     resultado = {
@@ -600,6 +665,13 @@ def publicar_release(
                 else version_txt
             )
             nombre_por_defecto = f"MWX-BRANDING-{version_sin_prefijo}.zip"
+        elif app_txt == "coordinador":
+            version_sin_prefijo = (
+                version_txt[len("coordinador-"):]
+                if version_txt.startswith("coordinador-")
+                else version_txt
+            )
+            nombre_por_defecto = f"MWX-COORDINADOR-{version_sin_prefijo}.zip"
         else:
             nombre_por_defecto = f"MWX-APP-{version_txt}.zip"
         name = _texto(filename)[:200] or nombre_por_defecto
@@ -709,6 +781,8 @@ def publicar_release_desde_archivo(
             }
         if app_txt == "mwx_app" and _es_zip_branding(ruta_path.name):
             app_txt = "branding"
+        elif app_txt == "mwx_app" and _es_zip_coordinador(ruta_path.name):
+            app_txt = "coordinador"
         datos = ruta_path.read_bytes()
         version_txt = (
             version_txt

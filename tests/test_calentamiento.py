@@ -55,6 +55,8 @@ _VARS = (
     "CALENTAMIENTO_GAP_HORAS",
     "CALENTAMIENTO_POSTS",
     "CALENTAMIENTO_USAR_IA",
+    "CALENTAMIENTO_DIAS_ALTERNOS",
+    "CALENTAMIENTO_UNA_POR_DIA",
 )
 
 _DEFAULT = {
@@ -64,17 +66,44 @@ _DEFAULT = {
     "gap_horas": 12,
     "posts": 1,
     "usar_ia": True,
+    "dias_alternos": True,
+    "una_por_dia": True,
 }
 
 
 @contextlib.contextmanager
-def _env(**valores):
-    """Fija SOLO las variables del calentamiento y restaura el entorno al salir."""
+def _env_limpio(**valores):
+    """Entorno limpio (defaults reales) con los valores indicados."""
     originales = {clave: os.environ.pop(clave, None) for clave in _VARS}
     try:
         for clave, valor in valores.items():
             if valor is not None:
                 os.environ[clave] = str(valor)
+        yield
+    finally:
+        for clave in _VARS:
+            os.environ.pop(clave, None)
+        for clave, valor in originales.items():
+            if valor is not None:
+                os.environ[clave] = valor
+
+
+@contextlib.contextmanager
+def _env(**valores):
+    """Entorno legacy para los tests historicos (sin dias alternos).
+
+    Los tests nuevos pasan explicitamente CALENTAMIENTO_DIAS_ALTERNOS /
+    CALENTAMIENTO_UNA_POR_DIA; el resto conserva el flujo de siempre.
+    """
+    originales = {clave: os.environ.pop(clave, None) for clave in _VARS}
+    try:
+        for clave, valor in valores.items():
+            if valor is not None:
+                os.environ[clave] = str(valor)
+        if "CALENTAMIENTO_DIAS_ALTERNOS" not in valores:
+            os.environ["CALENTAMIENTO_DIAS_ALTERNOS"] = "0"
+        if "CALENTAMIENTO_UNA_POR_DIA" not in valores:
+            os.environ["CALENTAMIENTO_UNA_POR_DIA"] = "0"
         yield
     finally:
         for clave in _VARS:
@@ -295,11 +324,16 @@ def _texto_de_tarea(tarea) -> str:
 # --------------------------------------------------------------------------- #
 def test_config(check):
     print("(a) config_calentamiento: defaults, invalidos y rangos")
-    with _env():
+    with _env_limpio():
         cfg = calentamiento.config_calentamiento()
         check("config: sin env usa los defaults", cfg == _DEFAULT, repr(cfg))
+        check(
+            "config: dias alternos y una por dia activos por defecto",
+            cfg["dias_alternos"] is True and cfg["una_por_dia"] is True,
+            repr(cfg),
+        )
 
-    with _env(
+    with _env_limpio(
         CALENTAMIENTO_ACTIVO="",
         CALENTAMIENTO_MIN_MIN="abc",
         CALENTAMIENTO_MAX_MIN="-4",
@@ -1004,6 +1038,111 @@ def test_ejecutar_tanda(check):
             isinstance(resultado, dict) and resultado.get("programadas") == [],
             repr(resultado),
         )
+
+
+def test_dias_alternos_y_una_por_dia(check):
+    print("(f2) dias alternos + una sola tanda por dia activo")
+    import datetime as _dt
+    import tempfile
+
+    from pathlib import Path as _Path
+
+    fecha_par = next(
+        d
+        for d in (_dt.date(2026, 12, 1) + _dt.timedelta(days=i) for i in range(4))
+        if d.toordinal() % 2 == 0
+    )
+    fecha_impar = fecha_par + _dt.timedelta(days=1)
+
+    with _env_limpio():
+        check(
+            "alternos: dia par activo y dia impar inactivo",
+            calentamiento.es_dia_activo(fecha_par) is True
+            and calentamiento.es_dia_activo(fecha_impar) is False,
+            f"par={fecha_par} impar={fecha_impar}",
+        )
+
+    with _env_limpio(CALENTAMIENTO_DIAS_ALTERNOS="0"), _estado_limpio():
+        check(
+            "alternos: con DIAS_ALTERNOS=0 todos los dias son activos",
+            calentamiento.es_dia_activo(fecha_impar) is True,
+        )
+
+    class _FechaFalsaPar:
+        @staticmethod
+        def today():
+            return fecha_par
+
+    class _FechaFalsaImpar:
+        @staticmethod
+        def today():
+            return fecha_impar
+
+    with tempfile.TemporaryDirectory() as tmp:
+        archivo = str(_Path(tmp) / "ultimo_dia")
+        original_archivo = calentamiento.ARCHIVO_ESTADO_REL
+        try:
+            calentamiento.ARCHIVO_ESTADO_REL = archivo
+            with _env_limpio(
+                CALENTAMIENTO_DIAS_ALTERNOS="1",
+                CALENTAMIENTO_UNA_POR_DIA="1",
+            ), _estado_limpio(), mock.patch.object(
+                calentamiento, "date", _FechaFalsaImpar
+            ), mock.patch.object(
+                calentamiento, "campana_activa", lambda: False
+            ), mock.patch.object(
+                calentamiento,
+                "programar_publicacion",
+                side_effect=AssertionError("no"),
+            ):
+                calentamiento._proxima_tanda = time.monotonic() - 1
+                r = calentamiento.ejecutar_tanda_si_toca()
+                check(
+                    "alternos: dia impar -> motivo dia_inactivo",
+                    r.get("motivo") == "dia_inactivo" and not r.get("programadas"),
+                    repr(r),
+                )
+
+            with _env_limpio(
+                CALENTAMIENTO_DIAS_ALTERNOS="1",
+                CALENTAMIENTO_UNA_POR_DIA="1",
+                CALENTAMIENTO_MIN_MIN="1",
+                CALENTAMIENTO_MAX_MIN="1",
+            ), _estado_limpio(), mock.patch.object(
+                calentamiento, "date", _FechaFalsaPar
+            ), mock.patch.object(
+                calentamiento, "campana_activa", lambda: False
+            ), mock.patch.object(
+                calentamiento,
+                "programar_publicacion",
+                lambda: {"id": 1, "usuario": "u1"},
+            ):
+                calentamiento._proxima_tanda = None
+                r1 = calentamiento.ejecutar_tanda_si_toca()
+                calentamiento._proxima_tanda = time.monotonic() - 1
+                r2 = calentamiento.ejecutar_tanda_si_toca()
+                r3 = calentamiento.ejecutar_tanda_si_toca()
+                check(
+                    "alternos: primera pasada agenda y luego publica 1",
+                    r1.get("motivo") == "primera_espera"
+                    and r2.get("motivo") == "ok"
+                    and len(r2.get("programadas", [])) == 1,
+                    f"{r1} / {r2}",
+                )
+                check(
+                    "alternos: segunda pasada del mismo dia no duplica",
+                    r3.get("motivo") == "ya_programado_hoy"
+                    and not r3.get("programadas"),
+                    repr(r3),
+                )
+                check(
+                    "alternos: el dia activo queda marcado en disco",
+                    _Path(archivo).is_file()
+                    and _Path(archivo).read_text(encoding="utf-8").strip()
+                    == fecha_par.isoformat(),
+                )
+        finally:
+            calentamiento.ARCHIVO_ESTADO_REL = original_archivo
 
 
 def test_manager_gate(check):
@@ -1734,6 +1873,7 @@ def run(check):
     test_generar_texto(check)
     test_programar_publicacion(check)
     test_ejecutar_tanda(check)
+    test_dias_alternos_y_una_por_dia(check)
     test_manager_gate(check)
     test_verificar_tareas(check)
     test_reintentables(check)

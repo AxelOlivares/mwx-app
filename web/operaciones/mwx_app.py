@@ -9,14 +9,15 @@ contrasenas se guardan con el PBKDF2 de `core.app_auth`.
 
 Pestanas:
   1. 👥 Usuarios: crear/editar/activar/desactivar, resetear contrasena,
-     revocar sesiones y eliminar (con confirmacion).
+     revocar sesiones, marcar/quitar coordinador (acceso a MWX COORDINADOR) y
+     eliminar (con confirmacion).
   2. 🔗 Asignar cuentas: multiselect de la flota de X con filtros + resumen.
   3. ⚙️ Campana: hashtags, contexto, narrativa, URLs, imagenes y topes.
   4. 📊 Actividad / Seguridad: ultimos eventos, URL del API y acciones masivas.
   5. ⬇️ Ejecutable / Actualizaciones: descarga del ZIP publicado por
-     plataforma (Windows / macOS arm64 / macOS Intel) de MWX APP y del
-     ejecutable MWX BRANDING (Windows, sin autoactualizador), y publicación de
-     releases en `app_releases`.
+     plataforma (Windows / macOS arm64 / macOS Intel) de MWX APP, y de los
+     ejecutables MWX BRANDING y MWX COORDINADOR (Windows, sin autoactualizador),
+     y publicación de releases en `app_releases`.
 
 Reglas de seguridad:
   - NUNCA se muestran hashes ni contrasenas (la tabla solo expone metadatos).
@@ -42,6 +43,12 @@ import streamlit as st
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from core.app_admin import (
+    normalizar_conteo_por_rol as normalizar_conteo_reparto,
+    normalizar_imagenes_por_cuenta as normalizar_imagenes_cuenta_reparto,
+    normalizar_probabilidad_imagen as normalizar_probabilidad_reparto,
+    normalizar_reparto_modo as normalizar_modo_reparto,
+)
 from core.app_auth import hash_password, revocar_sesiones
 from core.app_imagenes import (
     content_type_de,
@@ -84,6 +91,10 @@ CONFIG_DEFECTO = {
     "sin_imagenes": True,
     "imagenes": [],
     "permitir_ajustes": False,
+    "reparto_modo": "numero",
+    "conteo_por_rol": {},
+    "imagenes_por_cuenta": -1,
+    "probabilidad_imagen": 100,
 }
 
 TIER_OPCIONES = {
@@ -267,10 +278,15 @@ def _etiqueta_cuenta(fila: dict) -> str:
 
 
 def crear_usuario_app(
-    username, password, nombre: str = "", activo: bool = True
+    username,
+    password,
+    nombre: str = "",
+    activo: bool = True,
+    es_coordinador: bool = False,
 ) -> dict:
     """Crea un usuario del MWX APP con PBKDF2 y valida duplicado liso.
 
+    `es_coordinador=True` le permite usar el ejecutable MWX COORDINADOR.
     Devuelve `{"ok", "error", "usuario_id"}`. El username se guarda en
     minusculas; el duplicado se comprueba case-insensitive."""
     nombre_usuario = _normalizar_username(username)
@@ -302,6 +318,7 @@ def crear_usuario_app(
                 password_hash=hash_password(str(password)),
                 nombre=_texto(nombre)[:150],
                 activo=bool(activo),
+                es_coordinador=bool(es_coordinador),
             )
             db.add(usuario)
             db.flush()
@@ -320,7 +337,11 @@ def crear_usuario_app(
             "usuario_id": None,
         }
 
-    registrar_evento_app(usuario_id, "usuario_creado", f"@{nombre_usuario}")
+    registrar_evento_app(
+        usuario_id,
+        "usuario_creado",
+        f"@{nombre_usuario}" + (" · coordinador" if es_coordinador else ""),
+    )
     return {"ok": True, "error": "", "usuario_id": usuario_id}
 
 
@@ -349,6 +370,7 @@ def listar_usuarios_app() -> list:
             "username": _texto(usuario.username),
             "nombre": _texto(usuario.nombre),
             "activo": bool(usuario.activo),
+            "es_coordinador": bool(getattr(usuario, "es_coordinador", False)),
             "cuentas": int(cuentas or 0),
             "ultimo_acceso": usuario.ultimo_acceso,
             "creado": usuario.creado,
@@ -382,6 +404,29 @@ def cambiar_estado_usuario(usuario_id, activo: bool) -> dict:
         usuario_id,
         "usuario_activado" if activo else "usuario_desactivado",
         "Estado cambiado desde el dashboard",
+    )
+    return {"ok": True, "error": ""}
+
+
+def cambiar_coordinador_usuario(usuario_id, es_coordinador: bool) -> dict:
+    """Marca/quita el permiso de coordinador (ejecutable MWX COORDINADOR)."""
+    try:
+        with obtener_sesion() as db:
+            usuario = _obtener_usuario(db, usuario_id)
+            if usuario is None:
+                return {"ok": False, "error": "El usuario no existe."}
+            usuario.es_coordinador = bool(es_coordinador)
+            username = _texto(usuario.username)
+    except SQLAlchemyError:
+        return {
+            "ok": False,
+            "error": "No se pudo cambiar el permiso de coordinador.",
+        }
+
+    registrar_evento_app(
+        usuario_id,
+        "coordinador_activado" if es_coordinador else "coordinador_desactivado",
+        f"@{username}",
     )
     return {"ok": True, "error": ""}
 
@@ -768,6 +813,9 @@ def obtener_config_app(usuario_id) -> dict:
         return config
 
     sin_imagenes_fila = getattr(fila, "sin_imagenes", True)
+    reparto_modo = normalizar_modo_reparto(
+        getattr(fila, "reparto_modo", "numero")
+    )
     config.update(
         {
             "hashtags": _lista_json(fila.hashtags),
@@ -791,6 +839,16 @@ def obtener_config_app(usuario_id) -> dict:
                 if _nombre_imagen_permitido(nombre)
             ],
             "permitir_ajustes": bool(fila.permitir_ajustes),
+            "reparto_modo": reparto_modo,
+            "conteo_por_rol": normalizar_conteo_reparto(
+                getattr(fila, "conteo_por_rol", "{}"), reparto_modo
+            ),
+            "imagenes_por_cuenta": normalizar_imagenes_cuenta_reparto(
+                getattr(fila, "imagenes_por_cuenta", -1), reparto_modo
+            ),
+            "probabilidad_imagen": normalizar_probabilidad_reparto(
+                getattr(fila, "probabilidad_imagen", 100)
+            ),
         }
     )
     return config
@@ -815,6 +873,16 @@ def guardar_config_app(usuario_id, datos: dict) -> dict:
     imagenes = imagenes[:MAX_IMAGENES]
 
     sin_imagenes_dato = datos.get("sin_imagenes", True)
+    reparto_modo = normalizar_modo_reparto(datos.get("reparto_modo", "numero"))
+    conteo_por_rol = normalizar_conteo_reparto(
+        datos.get("conteo_por_rol"), reparto_modo
+    )
+    imagenes_por_cuenta = normalizar_imagenes_cuenta_reparto(
+        datos.get("imagenes_por_cuenta", -1), reparto_modo
+    )
+    probabilidad_imagen = normalizar_probabilidad_reparto(
+        datos.get("probabilidad_imagen", 100)
+    )
     valores = {
         "hashtags": hashtags,
         "contexto": _texto(datos.get("contexto")),
@@ -833,6 +901,10 @@ def guardar_config_app(usuario_id, datos: dict) -> dict:
         ),
         "imagenes": imagenes,
         "permitir_ajustes": bool(datos.get("permitir_ajustes", False)),
+        "reparto_modo": reparto_modo,
+        "conteo_por_rol": conteo_por_rol,
+        "imagenes_por_cuenta": imagenes_por_cuenta,
+        "probabilidad_imagen": probabilidad_imagen,
     }
 
     try:
@@ -858,6 +930,12 @@ def guardar_config_app(usuario_id, datos: dict) -> dict:
             fila.sin_imagenes = valores["sin_imagenes"]
             fila.imagenes = json.dumps(valores["imagenes"], ensure_ascii=False)
             fila.permitir_ajustes = valores["permitir_ajustes"]
+            fila.reparto_modo = valores["reparto_modo"]
+            fila.conteo_por_rol = json.dumps(
+                valores["conteo_por_rol"], ensure_ascii=False
+            )
+            fila.imagenes_por_cuenta = valores["imagenes_por_cuenta"]
+            fila.probabilidad_imagen = valores["probabilidad_imagen"]
     except SQLAlchemyError:
         return {
             "ok": False,
@@ -1287,6 +1365,11 @@ def _tab_usuarios() -> None:
             activo = st.checkbox(
                 "Activo", value=True, key="mwx_new_activo"
             )
+            es_coordinador = st.checkbox(
+                "Coordinador (puede usar el ejecutable MWX COORDINADOR)",
+                value=False,
+                key="mwx_new_coordinador",
+            )
             enviado = st.form_submit_button(
                 "Crear usuario", type="primary"
             )
@@ -1298,7 +1381,7 @@ def _tab_usuarios() -> None:
                 st.error("Usuario y contraseña son obligatorios.")
             else:
                 resultado = crear_usuario_app(
-                    username, password, nombre, activo
+                    username, password, nombre, activo, es_coordinador
                 )
                 if resultado.get("ok"):
                     _flash(
@@ -1324,6 +1407,7 @@ def _tab_usuarios() -> None:
             "Usuario": f"@{u['username']}",
             "Nombre": u["nombre"] or "—",
             "Activo": "🟢 Sí" if u["activo"] else "🔴 No",
+            "Coordinador": "🛡️ Sí" if u.get("es_coordinador") else "—",
             "Cuentas asignadas": int(u["cuentas"]),
             "Último acceso": _fmt_fecha(u["ultimo_acceso"]),
             "Creado": _fmt_fecha(u["creado"]),
@@ -1344,7 +1428,48 @@ def _tab_usuarios() -> None:
         f"@{seleccionado['username']} · {seleccionado['nombre'] or 'sin nombre'} · "
         f"{seleccionado['cuentas']} cuenta(s) asignada(s) · "
         f"último acceso: {_fmt_fecha(seleccionado['ultimo_acceso'])}"
+        + (
+            " · 🛡️ coordinador"
+            if seleccionado.get("es_coordinador")
+            else ""
+        )
     )
+
+    col_coord, col_coord_btn = st.columns(2)
+    with col_coord:
+        st.caption(
+            "🛡️ Coordinador: sí — puede entrar a MWX COORDINADOR "
+            "(usuarios, cuentas, campaña y releases)."
+            if seleccionado.get("es_coordinador")
+            else "Coordinador: no — solo puede usar MWX APP."
+        )
+    with col_coord_btn:
+        if st.button(
+            "Quitar coordinador"
+            if seleccionado.get("es_coordinador")
+            else "🛡️ Hacer coordinador",
+            key="mwx_user_btn_coord",
+            use_container_width=True,
+        ):
+            resultado = cambiar_coordinador_usuario(
+                usuario_id, not seleccionado.get("es_coordinador")
+            )
+            if resultado.get("ok"):
+                _flash(
+                    "mwx_user_flash",
+                    f"@{seleccionado['username']} "
+                    + (
+                        "ya es coordinador (puede usar MWX COORDINADOR)."
+                        if not seleccionado.get("es_coordinador")
+                        else "ya no es coordinador."
+                    ),
+                )
+                st.rerun()
+            else:
+                st.error(
+                    resultado.get("error")
+                    or "No se pudo cambiar el permiso de coordinador."
+                )
 
     col_estado, col_revocar = st.columns(2)
     with col_estado:
@@ -1760,6 +1885,90 @@ def _tab_campana() -> None:
         ),
     )
 
+    conteo_cfg = config.get("conteo_por_rol") or {}
+    with st.expander(
+        "🎯 Reparto de acciones por cuenta (opcional)",
+        expanded=bool(
+            conteo_cfg
+            or int(config.get("imagenes_por_cuenta", -1)) >= 0
+            or int(config.get("probabilidad_imagen", 100)) != 100
+        ),
+    ):
+        modo_reparto = st.radio(
+            "Modo de reparto",
+            ["Números", "Porcentaje"],
+            index=(
+                1
+                if str(config.get("reparto_modo") or "numero") == "porcentaje"
+                else 0
+            ),
+            horizontal=True,
+            key=f"mwx_cfg_{uid}_rep_modo",
+            help=(
+                "Números: cuántas acciones de cada tipo hace cada cuenta. "
+                "Porcentaje: % del total de «Acciones por cuenta» (si no "
+                "suman 100 se normaliza)."
+            ),
+        )
+        cols_rep = st.columns(5)
+        etiquetas_rep = [
+            ("hashtags", "Posts"),
+            ("cita", "RT con cita"),
+            ("rt", "RT simple"),
+            ("comentario", "Comentarios"),
+            ("like", "Likes"),
+        ]
+        conteo_reparto: dict = {}
+        for indice, (rol_rep, etiqueta_rep) in enumerate(etiquetas_rep):
+            with cols_rep[indice]:
+                conteo_reparto[rol_rep] = st.number_input(
+                    etiqueta_rep,
+                    min_value=0,
+                    max_value=100,
+                    value=_entero(conteo_cfg.get(rol_rep), 0, 0, 100),
+                    step=1,
+                    key=f"mwx_cfg_{uid}_rep_{rol_rep}",
+                    help=(
+                        "En Números: acciones de este tipo por cuenta. "
+                        "En Porcentaje: % del total por cuenta."
+                    ),
+                )
+        cols_img_rep = st.columns(2)
+        with cols_img_rep[0]:
+            fijar_img = st.checkbox(
+                "Fijar cantidad exacta de posts con imagen por cuenta",
+                value=int(config.get("imagenes_por_cuenta", -1)) >= 0,
+                key=f"mwx_cfg_{uid}_img_fijar",
+            )
+            img_num = st.number_input(
+                "Posts con imagen por cuenta",
+                min_value=0,
+                max_value=49,
+                value=max(
+                    0, _entero(config.get("imagenes_por_cuenta"), 0, 0, 49)
+                ),
+                step=1,
+                key=f"mwx_cfg_{uid}_img_num",
+                disabled=not fijar_img,
+            )
+        with cols_img_rep[1]:
+            prob_img = st.number_input(
+                "% de posts con imagen",
+                min_value=0,
+                max_value=100,
+                value=_entero(config.get("probabilidad_imagen"), 100, 0, 100),
+                step=5,
+                key=f"mwx_cfg_{uid}_prob_img",
+                help=(
+                    "Se usa cuando no hay cantidad exacta (o en modo "
+                    "Porcentaje). 100 = todos los posts llevan imagen."
+                ),
+            )
+        st.caption(
+            "Si todos los valores están en 0, el ejecutable alterna los "
+            "roles disponibles como antes."
+        )
+
     st.markdown("#### 🖼️ Imágenes para los posts")
     archivos = st.file_uploader(
         "Imágenes (png/jpg/jpeg/webp; puedes subir varias)",
@@ -1855,6 +2064,14 @@ def _tab_campana() -> None:
                 "sin_imagenes": sin_imagenes,
                 "imagenes": nombres,
                 "permitir_ajustes": permitir_ajustes,
+                "reparto_modo": (
+                    "porcentaje"
+                    if str(modo_reparto).lower().startswith("porcent")
+                    else "numero"
+                ),
+                "conteo_por_rol": conteo_reparto,
+                "imagenes_por_cuenta": int(img_num) if fijar_img else -1,
+                "probabilidad_imagen": int(prob_img),
             },
         )
         if resultado.get("ok"):
@@ -1880,11 +2097,37 @@ def _tab_campana() -> None:
     _avisar_error_bd()
     filas_por_id = {int(f["id"]): f for f in filas}
     secciones = _resumen_secciones(filas_por_id, asignadas)
+    etiquetas_rep_prev = {
+        "hashtags": "posts",
+        "cita": "citas",
+        "rt": "RT",
+        "comentario": "comentarios",
+        "like": "likes",
+    }
+    reparto_prev = " · ".join(
+        f"{int(valor)} {etiquetas_rep_prev.get(rol, rol)}"
+        for rol, valor in (conteo_reparto or {}).items()
+        if int(valor or 0) > 0
+    )
+    if reparto_prev:
+        reparto_prev += (
+            " (% del total por cuenta)"
+            if str(modo_reparto).lower().startswith("porcent")
+            else " (por cuenta)"
+        )
+    else:
+        reparto_prev = "(sin reparto: alterna los roles disponibles)"
+    if fijar_img:
+        imagen_prev = f"{int(img_num)} post(s) con imagen por cuenta"
+    else:
+        imagen_prev = f"{int(prob_img)}% de los posts con imagen"
     st.markdown(
         f"""
 - **Cuentas para publicar:** {len(asignadas)} ({secciones.split('secciones: ')[-1] if 'secciones: ' in secciones else 'sin sección'})
 - **Hashtags:** {' '.join(hashtags_previos) if hashtags_previos else '(sin hashtags)'}
 - **Publicaciones por cuenta:** {int(acciones)}
+- **Reparto de acciones:** {reparto_prev}
+- **Posts con imagen:** {imagen_prev}
 - **Ventana:** {int(duracion)} minutos con pausas de {int(pausa)} s
 - **Límite diario:** {int(limite)} acciones por cuenta
 - **Navegadores simultáneos:** {int(navegadores)}
@@ -2098,21 +2341,58 @@ PLATAFORMAS_RELEASE = {
     "mac-intel": "macOS Intel (x86_64)",
 }
 
-# Aplicaciones que publican releases desde esta pestana. MWX BRANDING es un
-# ejecutable APARTE (solo Windows, sin autoactualizador): se publica para
-# descargarlo desde la web, no para que se actualice solo.
+# Aplicaciones que publican releases desde esta pestana. MWX BRANDING y MWX
+# COORDINADOR son ejecutables APARTE (solo Windows, sin autoactualizador): se
+# publican para descargarlos desde la web, no para que se actualicen solos.
 APLICACIONES_RELEASE = {
     "mwx_app": "MWX APP",
     "branding": "MWX BRANDING",
+    "coordinador": "MWX COORDINADOR",
 }
 
 URL_DESCARGA_BRANDING = (
     "https://mwx-api-production.up.railway.app/v1/app/descargar?app=branding"
 )
+URL_DESCARGA_COORDINADOR = (
+    "https://mwx-api-production.up.railway.app/v1/app/descargar?app=coordinador"
+)
+
+# Metadatos de las apps SIN autoactualizador (solo Windows).
+APPS_SIN_AUTOACTUALIZADOR = {
+    "branding": {
+        "nombre": "MWX BRANDING",
+        "carpeta": "dist/MWX BRANDING",
+        "prefijo": "branding-",
+        "zip": "MWX-BRANDING",
+        "build": "build_branding.bat",
+        "descripcion": (
+            "MWX BRANDING es el ejecutable de brandeo masivo (solo Windows). "
+            "Se descarga desde esta web y NO se autoactualiza: la marca de "
+            "«obligatoria» es solo informativa."
+        ),
+        "url": URL_DESCARGA_BRANDING,
+        "version_defecto": "1.0.0",
+    },
+    "coordinador": {
+        "nombre": "MWX COORDINADOR",
+        "carpeta": "dist/MWX COORDINADOR",
+        "prefijo": "coordinador-",
+        "zip": "MWX-COORDINADOR",
+        "build": "build_coordinador.bat",
+        "descripcion": (
+            "MWX COORDINADOR es el ejecutable de coordinación de usuarios, "
+            "cuentas, campaña y releases (solo Windows). Se descarga desde "
+            "esta web y NO se autoactualiza: la marca de «obligatoria» es "
+            "solo informativa."
+        ),
+        "url": URL_DESCARGA_COORDINADOR,
+        "version_defecto": "1.0.0",
+    },
+}
 
 
 def _etiqueta_app(app: str) -> str:
-    """Etiqueta legible de una app de release (MWX APP / MWX BRANDING)."""
+    """Etiqueta legible de una app de release (APP / BRANDING / COORDINADOR)."""
     clave = _texto(app)
     if clave in APLICACIONES_RELEASE:
         return APLICACIONES_RELEASE[clave]
@@ -2161,8 +2441,8 @@ def _plataforma_de_version_segura(version: str) -> str:
 def _version_actual_app(version_actual, app: str) -> str:
     """`version_actual(app)`; "" si el core instalado no acepta `app`.
 
-    El llamador aplica su propio default (MWX BRANDING usa "1.0.0"). Nunca
-    lanza."""
+    El llamador aplica su propio default (MWX BRANDING/COORDINADOR usan "1.0.0").
+    Nunca lanza."""
     try:
         return _texto(version_actual(app))
     except Exception:
@@ -2309,33 +2589,50 @@ def _mb(tamano) -> str:
         return ""
 
 
-def _seccion_ejecutable_branding(
+def _seccion_ejecutable_sin_autoactualizador(
+    app: str,
     empaquetar_dist,
     publicar_release,
     version_actual,
 ) -> None:
-    """Descarga / empaquetado / publicacion de MWX BRANDING (solo Windows).
+    """Descarga / empaquetado / publicacion de apps sin autoactualizador.
 
-    MWX BRANDING NO tiene autoactualizador: el ZIP se publica solo para
-    descargarlo desde esta pagina. La marca de «obligatoria» es informativa.
-    Ninguna accion se ejecuta al renderizar: solo al pulsar los botones."""
-    etiqueta = "MWX BRANDING (Windows .exe)"
-    version_base = _version_actual_app(version_actual, "branding") or "1.0.0"
-    if "mwx_release_version_branding" not in st.session_state:
-        st.session_state["mwx_release_version_branding"] = version_base
+    Aplica a MWX BRANDING y MWX COORDINADOR (solo Windows): el ZIP se publica
+    solo para descargarlo desde esta pagina. La marca de «obligatoria» es
+    informativa. Ninguna accion se ejecuta al renderizar: solo al pulsar los
+    botones."""
+    clave_app = _texto(app)
+    meta = APPS_SIN_AUTOACTUALIZADOR.get(clave_app)
+    if meta is None:
+        clave_app = "branding"
+        meta = APPS_SIN_AUTOACTUALIZADOR["branding"]
+    nombre_app = meta["nombre"]
+    carpeta_dist = meta["carpeta"]
+    prefijo = meta["prefijo"]
+    zip_base = meta["zip"]
+    build = meta["build"]
+    url_descarga = meta["url"]
+    key_version = f"mwx_release_version_{clave_app}"
+
+    etiqueta = f"{nombre_app} (Windows .exe)"
+    version_base = (
+        _version_actual_app(version_actual, clave_app)
+        or meta["version_defecto"]
+    )
+    if key_version not in st.session_state:
+        st.session_state[key_version] = version_base
     version_actual_txt = (
-        _texto(st.session_state.get("mwx_release_version_branding"))
-        or version_base
+        _texto(st.session_state.get(key_version)) or version_base
     )
 
     # ---------------- Descargar el ejecutable ----------------
     st.markdown(f"#### 📦 Descargar el ejecutable · {etiqueta}")
     st.caption(
-        "MWX BRANDING se descarga desde la web y NO se autoactualiza: esta "
+        f"{nombre_app} se descarga desde la web y NO se autoactualiza: esta "
         "app no consulta releases al abrirse. La marca «obligatoria» no "
         "bloquea nada."
     )
-    ultimo = _cache_ultimo_release("branding")
+    ultimo = _cache_ultimo_release(clave_app)
     disponible = bool(isinstance(ultimo, dict) and ultimo.get("disponible"))
     if disponible:
         version = _texto(ultimo.get("version")) or "(sin versión)"
@@ -2351,10 +2648,10 @@ def _seccion_ejecutable_branding(
         if notas:
             st.caption(f"Notas: {notas}")
         version_corta = version
-        if version_corta.lower().startswith("branding-"):
-            version_corta = version_corta[len("branding-"):]
+        if version_corta.lower().startswith(prefijo):
+            version_corta = version_corta[len(prefijo):]
         filename = _texto(ultimo.get("filename")) or (
-            f"MWX-BRANDING-{version_corta}.zip"
+            f"{zip_base}-{version_corta}.zip"
         )
         contenido = _cache_contenido_release(
             _texto(ultimo.get("version")),
@@ -2362,11 +2659,11 @@ def _seccion_ejecutable_branding(
         )
         if contenido:
             st.download_button(
-                f"⬇️ Descargar MWX BRANDING {version}",
+                f"⬇️ Descargar {nombre_app} {version}",
                 data=contenido,
                 file_name=filename,
                 mime="application/zip",
-                key="dl_mwx_branding",
+                key=f"dl_mwx_{clave_app}",
             )
         else:
             st.warning(
@@ -2374,25 +2671,25 @@ def _seccion_ejecutable_branding(
             )
     else:
         try:
-            ruta_dist = _texto(resolver_ruta("dist/MWX BRANDING"))
+            ruta_dist = _texto(resolver_ruta(carpeta_dist))
         except Exception:
             ruta_dist = ""
         existe_dist = bool(ruta_dist) and os.path.isdir(ruta_dist)
         if existe_dist:
             st.info(
-                "Todavía no hay release de MWX BRANDING. Existe la carpeta "
+                f"Todavía no hay release de {nombre_app}. Existe la carpeta "
                 f"`{ruta_dist}`: puedes empaquetarla y descargar el ZIP."
             )
             if st.button(
-                "📦 Empaquetar dist/MWX BRANDING",
-                key="mwx_btn_empaquetar_branding",
+                f"📦 Empaquetar {carpeta_dist}",
+                key=f"mwx_btn_empaquetar_{clave_app}",
             ):
-                with st.spinner("Empaquetando MWX BRANDING…"):
+                with st.spinner(f"Empaquetando {nombre_app}…"):
                     try:
                         resultado = empaquetar_dist(
-                            origen="dist/MWX BRANDING",
+                            origen=carpeta_dist,
                             version=version_actual_txt,
-                            app="branding",
+                            app=clave_app,
                         )
                     except TypeError as e:
                         # Core viejo sin soporte de `app`: avisar claro en vez
@@ -2401,11 +2698,11 @@ def _seccion_ejecutable_branding(
                             "ok": False,
                             "error": (
                                 "La capa de releases instalada no admite "
-                                f"app='branding': {e}"
+                                f"app='{clave_app}': {e}"
                             ),
                         }
                 if resultado.get("ok") and resultado.get("zip"):
-                    st.session_state["mwx_zip_local_branding"] = resultado[
+                    st.session_state[f"mwx_zip_local_{clave_app}"] = resultado[
                         "zip"
                     ]
                     st.success(
@@ -2416,10 +2713,10 @@ def _seccion_ejecutable_branding(
                 else:
                     st.error(
                         resultado.get("error")
-                        or "No se pudo empaquetar dist/MWX BRANDING."
+                        or f"No se pudo empaquetar {carpeta_dist}."
                     )
             ruta_zip = _texto(
-                st.session_state.get("mwx_zip_local_branding")
+                st.session_state.get(f"mwx_zip_local_{clave_app}")
             )
             if ruta_zip and os.path.isfile(ruta_zip):
                 try:
@@ -2433,39 +2730,39 @@ def _seccion_ejecutable_branding(
                         data=datos_zip,
                         file_name=os.path.basename(ruta_zip),
                         mime="application/zip",
-                        key="dl_mwx_branding_local",
+                        key=f"dl_mwx_{clave_app}_local",
                     )
             st.caption(
                 "En Railway no existe `dist/`: allí hay que compilar en local "
-                "con `build_branding.bat` y subir el ZIP en «Publicar release "
-                "de MWX BRANDING»."
+                f"con `{build}` y subir el ZIP en «Publicar release "
+                f"de {nombre_app}»."
             )
         else:
             st.info(
-                "Todavía no hay release de MWX BRANDING. Compila el ejecutable "
-                "con `build_branding.bat` y publica el ZIP en la sección de "
+                f"Todavía no hay release de {nombre_app}. Compila el ejecutable "
+                f"con `{build}` y publica el ZIP en la sección de "
                 "abajo."
             )
 
     st.caption("URL pública directa para compartir sin login:")
-    st.code(URL_DESCARGA_BRANDING, language=None)
+    st.code(url_descarga, language=None)
 
     st.markdown("---")
 
-    # ---------------- Publicar release de MWX BRANDING ----------------
-    st.markdown("#### 🚀 Publicar release de MWX BRANDING")
+    # ---------------- Publicar release ----------------
+    st.markdown(f"#### 🚀 Publicar release de {nombre_app}")
     st.caption(
-        "MWX BRANDING se descarga desde esta página y NO se autoactualiza: "
+        f"{nombre_app} se descarga desde esta página y NO se autoactualiza: "
         "la marca de obligatoria es solo informativa (no bloquea ninguna "
-        "app). Se conservan los 2 releases más recientes de MWX BRANDING."
+        f"app). Se conservan los 2 releases más recientes de {nombre_app}."
     )
     subido = st.file_uploader(
-        "Paquete ZIP de MWX BRANDING",
+        f"Paquete ZIP de {nombre_app}",
         type=["zip"],
-        key="mwx_release_zip_branding",
+        key=f"mwx_release_zip_{clave_app}",
         help=(
-            "Máximo 150 MB. ZIP generado con build_branding.bat "
-            "(dist/MWX BRANDING)."
+            f"Máximo 150 MB. ZIP generado con {build} "
+            f"({carpeta_dist})."
         ),
     )
     if subido is not None:
@@ -2481,33 +2778,33 @@ def _seccion_ejecutable_branding(
             st.caption(f"Archivo cargado: {_mb(tamano_subido)}.")
     version_nueva = st.text_input(
         "Versión del release",
-        key="mwx_release_version_branding",
+        key=key_version,
         help=(
-            "Versión de MWX BRANDING (p. ej. 1.0.0). Se guarda como "
-            "«branding-<versión>» y no afecta a la versión de MWX APP. Si ya "
+            f"Versión de {nombre_app} (p. ej. 1.0.0). Se guarda como "
+            f"«{prefijo}<versión>» y no afecta a la versión de MWX APP. Si ya "
             "existe, se reemplaza."
         ),
     )
     obligatorio = st.checkbox(
-        "Marcar como obligatoria (informativo: MWX BRANDING no se "
+        f"Marcar como obligatoria (informativo: {nombre_app} no se "
         "autoactualiza)",
         value=False,
-        key="mwx_release_obligatorio_branding",
+        key=f"mwx_release_obligatorio_{clave_app}",
     )
     notas = st.text_area(
         "Notas de la versión (opcional)",
-        key="mwx_release_notas_branding",
+        key=f"mwx_release_notas_{clave_app}",
         height=80,
     )
 
     if st.button(
-        "🚀 Publicar release de MWX BRANDING",
+        f"🚀 Publicar release de {nombre_app}",
         type="primary",
-        key="mwx_release_publicar_branding",
+        key=f"mwx_release_publicar_{clave_app}",
     ):
         nombre_subido = _texto(getattr(subido, "name", ""))
         if subido is None:
-            st.warning("Adjunta un ZIP de MWX BRANDING.")
+            st.warning(f"Adjunta un ZIP de {nombre_app}.")
         elif not _texto(version_nueva):
             st.warning("Escribe una versión para el release.")
         else:
@@ -2526,7 +2823,7 @@ def _seccion_ejecutable_branding(
                         _texto(version_nueva),
                         bool(obligatorio),
                         _texto(notas),
-                        app="branding",
+                        app=clave_app,
                         **argumentos,
                     )
                 except TypeError:
@@ -2541,33 +2838,33 @@ def _seccion_ejecutable_branding(
                     )
                 if resultado.get("ok"):
                     st.success(
-                        "Release de MWX BRANDING publicado: "
+                        f"Release de {nombre_app} publicado: "
                         f"v{resultado.get('version')} · "
                         f"{_mb(resultado.get('tamano')) or '—'} · "
                         f"sha256 {str(resultado.get('sha256'))[:12]}…"
                     )
                     st.info(
                         "Ya puedes compartir el enlace público de descarga. "
-                        "MWX BRANDING no se autoactualiza: los usuarios deben "
+                        f"{nombre_app} no se autoactualiza: los usuarios deben "
                         "volver a descargarlo cuando publiques una versión."
                     )
                     _limpiar_cache_releases()
                 else:
                     st.error(
                         resultado.get("error")
-                        or "No se pudo publicar el release de MWX BRANDING."
+                        or f"No se pudo publicar el release de {nombre_app}."
                     )
 
-    releases = _cache_listar_releases(10, "branding")
+    releases = _cache_listar_releases(10, clave_app)
     if releases:
         st.markdown(
-            "##### 🗂️ Releases publicados de MWX BRANDING (máx. 2)"
+            f"##### 🗂️ Releases publicados de {nombre_app} (máx. 2)"
         )
         st.dataframe(
             [
                 {
                     "versión": _texto(r.get("version")),
-                    "Plataforma": "MWX BRANDING",
+                    "Plataforma": nombre_app,
                     "obligatoria": "Sí" if r.get("obligatorio") else "No",
                     "tamaño": _mb(r.get("tamano")) or "—",
                     "fecha": _texto(r.get("fecha"))[:16],
@@ -2580,8 +2877,19 @@ def _seccion_ejecutable_branding(
         )
     else:
         st.caption(
-            "Todavía no hay releases de MWX BRANDING publicados."
+            f"Todavía no hay releases de {nombre_app} publicados."
         )
+
+
+def _seccion_ejecutable_branding(
+    empaquetar_dist,
+    publicar_release,
+    version_actual,
+) -> None:
+    """Compatibilidad: descarga / publicacion de MWX BRANDING."""
+    _seccion_ejecutable_sin_autoactualizador(
+        "branding", empaquetar_dist, publicar_release, version_actual
+    )
 
 
 def _tab_ejecutable() -> None:
@@ -2622,20 +2930,17 @@ def _tab_ejecutable() -> None:
     # version de la otra app no se toca en este run (cada una tiene su clave).
     app_previa = _texto(st.session_state.get("mwx_release_app_prev"))
     if app_previa != app:
-        if app == "branding":
-            st.session_state.pop("mwx_release_version_branding", None)
+        if app in APPS_SIN_AUTOACTUALIZADOR:
+            st.session_state.pop(f"mwx_release_version_{app}", None)
         else:
             st.session_state.pop("mwx_release_version", None)
             st.session_state.pop("mwx_release_plataforma_prev", None)
     st.session_state["mwx_release_app_prev"] = app
 
-    if app == "branding":
-        st.caption(
-            "MWX BRANDING es el ejecutable de brandeo masivo (solo Windows). "
-            "Se descarga desde esta web y NO se autoactualiza: la marca de "
-            "«obligatoria» es solo informativa."
-        )
-        _seccion_ejecutable_branding(
+    if app in APPS_SIN_AUTOACTUALIZADOR:
+        st.caption(APPS_SIN_AUTOACTUALIZADOR[app]["descripcion"])
+        _seccion_ejecutable_sin_autoactualizador(
+            app,
             empaquetar_dist,
             publicar_release,
             version_actual,

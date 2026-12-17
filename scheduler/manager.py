@@ -11,7 +11,7 @@ from loguru import logger
 #: Defaults de las alertas 24/7 (se leen de core.config.settings.alertas_*).
 _DEFECTOS_ALERTAS = {
     "activo": 1,
-    "intervalo_min": 180,
+    "intervalo_min": 360,
     "ventana_horas": 6,
     "resumen_diario": 1,
     "resumen_diario_hora": 22,
@@ -80,7 +80,7 @@ class SchedulerManager:
     ):
         # max_instances=1: evita que _verificar_tareas se encime consigo mismo
         # (una corrida lenta con ejecuciones Selenium no debe solaparse con la
-        # siguiente pasada del IntervalTrigger de 30s).
+        # siguiente pasada del IntervalTrigger de 60s).
         #
         # `con_calentamiento` (default False): SOLO el proceso standalone
         # (python -m scheduler.standalone) lo activa con True. Las instancias
@@ -100,7 +100,7 @@ class SchedulerManager:
     def _iniciar(self):
         self.scheduler.add_job(
             self._verificar_tareas,
-            trigger=IntervalTrigger(seconds=30),
+            trigger=IntervalTrigger(seconds=60),
             id="verificar_tareas",
             replace_existing=True
         )

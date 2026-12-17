@@ -15,8 +15,9 @@ Portado del motor viejo (`GestorTwitter/logica_alertas.py`) al esqueleto nuevo:
 - `verificar_cuerpo_batch`: verifica el cuerpo de articulos de Google News
   para rescatar menciones cuyo titulo/snippet no trae la keyword (portado de
   `_verificar_cuerpo_batch` / `_extraer_texto_articulo`). Se activa con
-  `ALERTAS_VERIFICAR_CUERPO=1` (default ON) con tope `ALERTAS_CUERPO_MAX`
-  (default 30) y workers `ALERTAS_CUERPO_WORKERS` (default 4). Nunca lanza.
+  `ALERTAS_VERIFICAR_CUERPO=1` (default OFF para ahorrar descargas) con tope
+  `ALERTAS_CUERPO_MAX` (default 30) y workers `ALERTAS_CUERPO_WORKERS` (default 4).
+  Nunca lanza.
 """
 
 import html as _html
@@ -305,8 +306,8 @@ def _env_bool(nombre: str, default: bool = True) -> bool:
 
 
 def verificacion_cuerpo_activa() -> bool:
-    """Default ON (con tope bajo por `ALERTAS_CUERPO_MAX`)."""
-    return _env_bool("ALERTAS_VERIFICAR_CUERPO", True)
+    """Default OFF para ahorrar descargas; activar con ALERTAS_VERIFICAR_CUERPO=1."""
+    return _env_bool("ALERTAS_VERIFICAR_CUERPO", False)
 
 
 def _extraer_texto_articulo(url_google_news: str, timeout: float = 4.0) -> str:

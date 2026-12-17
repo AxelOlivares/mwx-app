@@ -432,7 +432,7 @@ class FakeHistorial:
             contenido = f"Tipo,Publicación,Cantidad\nLote,{lote_id},1\n"
         else:
             contenido = (
-                "<!DOCTYPE html><html><body><h1>MW Group</h1>"
+                "<!DOCTYPE html><html><body><h1>MWX</h1>"
                 f"<p>Reporte {lote_id}</p></body></html>"
             )
         return {
@@ -455,7 +455,7 @@ class FakeHistorial:
             ("html", [dict(p) for p in pedidos], cliente, campana, folio)
         )
         return (
-            "<!DOCTYPE html><html><body><h1>MW Group</h1>"
+            "<!DOCTYPE html><html><body><h1>MWX</h1>"
             f"<p>{folio} · {cliente} · {campana}</p>"
             f"<p>{len(pedidos)} acciones</p></body></html>"
         )
@@ -1734,8 +1734,8 @@ def run(check):
         == ["📊 Datos y cuentas"],
     )
     check(
-        "jap: las 17 operaciones base y las 4 categorias siguen intactas",
-        len(opciones) == 17
+        "jap: las 13 operaciones base y las 4 categorias siguen intactas",
+        len(opciones) == 13
         and len(categorias) == 4
         and set(en_categorias)
         == set(opciones) | set(admin) | set(constantes.get("OPCIONES_CREAR") or []),
@@ -2174,7 +2174,7 @@ def run(check):
         == [("LOTE-TEST-001", "html"), ("LOTE-TEST-001", "csv")]
         and not error_html_lote
         and not error_csv_lote
-        and "MW Group" in html_lote
+        and "MWX" in html_lote
         and "LOTE-TEST-001" in csv_lote,
         str(fake_reporte.generados),
     )
@@ -2255,7 +2255,7 @@ def run(check):
         folio_local.startswith("LOTE-")
         and "https://x.com/a/status/1" in html_local
         and "https://x.com/a/status/2" in csv_local
-        and "mw group" in html_local.lower()
+        and "mwx" in html_local.lower()
         and not _tiene_terminos_internos(html_local)
         and not _tiene_terminos_internos(csv_local),
         f"(folio={folio_local})",
@@ -2284,8 +2284,8 @@ def run(check):
         origen_manual,
     )
     check(
-        "jap: el reporte lleva el encabezado 'MW Group'",
-        "mw group" in html_manual.lower(),
+        "jap: el reporte lleva el encabezado 'MWX'",
+        "mwx" in html_manual.lower(),
         origen_manual,
     )
     check(

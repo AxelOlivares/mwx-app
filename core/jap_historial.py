@@ -887,7 +887,7 @@ def _documento_html(
         "</header>\n"
         f"<main class=\"cuerpo\">{contenido}</main>\n"
         f"{notas_html}\n"
-        "<footer class=\"pie\">Reporte generado por MW Group"
+        "<footer class=\"pie\">Reporte generado por MWX"
         f" · Fecha de generación: {esc(fecha_txt)}</footer>\n"
         "</div>\n"
         "</body>\n"

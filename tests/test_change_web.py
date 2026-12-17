@@ -1425,11 +1425,9 @@ def run(check):
     )
     fuente_app = (RAIZ / "web" / "app.py").read_text(encoding="utf-8")
     check(
-        "app: el dispatch de 'Actividad' sigue ANTES del prefijo generico "
-        "de Change.org",
-        'startswith("✍️ Actividad")' in fuente_app
-        and fuente_app.index('startswith("✍️ Actividad")')
-        < fuente_app.index('startswith("✍️")'),
+        "app: Change.org conserva su dispatch sin la rama de Actividad",
+        'elif seleccion.startswith("✍️"):' in fuente_app
+        and 'startswith("✍️ Actividad")' not in fuente_app,
     )
 
     # ---------------- 5) AppTest: render, pestanas y widgets ----------------

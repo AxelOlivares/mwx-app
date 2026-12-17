@@ -1,7 +1,7 @@
 #!/bin/sh
 # Entrypoint del contenedor (Railway).
 # 1) Siembra /app/data (volumen persistente) con los datos iniciales la primera vez.
-# 2) Lanza supervisord (bot + dashboard + scheduler + xvfb).
+# 2) Lanza supervisord (dashboard + scheduler headless + bots).
 set -e
 
 SEED_MARKER=/app/data/.seeded
@@ -28,15 +28,6 @@ fi
 # proxies por pais, se regeneran desde PROXY_BASE (o data/proxy_base.txt).
 # El `|| true` mantiene sano el `set -e` si python o la regeneracion fallan.
 python -c "from utils.proxies import ProxyManager; ProxyManager().regenerar_si_base()" || true
-
-# VNC opt-in (ver vnc.sh): solo informa; no arranca nada por si mismo.
-if [ "${VNC_ACTIVO:-0}" = "1" ]; then
-    if [ -n "${VNC_PASSWORD:-}" ]; then
-        echo "[entrypoint] VNC activo (noVNC en :${NOVNC_PORT:-6080})"
-    else
-        echo "[entrypoint] Aviso: VNC_ACTIVO=1 sin VNC_PASSWORD: VNC no arrancara (define VNC_PASSWORD)"
-    fi
-fi
 
 # Diagnostico de puertos: en Railway el Target port del dominio publico debe
 # ser 8501 (el dashboard escucha SIEMPRE en 8501; ver supervisord.conf).

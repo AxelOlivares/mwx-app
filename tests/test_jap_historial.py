@@ -17,7 +17,7 @@ Cubre:
       exitos en los totales del reporte).
   (5) HTML: cliente/campaña/fecha/folio, links escapados y clicables, solo
       columnas con datos, seguidores UNA vez, "Acciones registradas",
-      "Reporte generado por MW Group" y CERO menciones al proveedor/costos/
+      "Reporte generado por MWX" y CERO menciones al proveedor/costos/
       ids de servicio.
   (6) CSV: BOM UTF-8, columnas correctas, seguidores una sola fila y las
       mismas garantias de contenido.
@@ -593,9 +593,9 @@ def test_html(check, pedidos_1, pedidos_2):
         "Comentarios" not in html_1 and LINK_B not in html_1,
     )
     check(
-        "html: estado y pie de MW Group",
+        "html: estado y pie de MWX",
         "Acciones registradas" in html_1
-        and html_1.count("Reporte generado por MW Group") == 1,
+        and html_1.count("Reporte generado por MWX") == 1,
     )
     check(
         "html: notas opcionales incluidas",

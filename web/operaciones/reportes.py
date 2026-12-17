@@ -4,9 +4,17 @@ import unicodedata
 import streamlit as st
 from datetime import datetime
 from core.database import get_db_session
-from core.models import Cuenta, Celula, Cliente, Tarea, AlertaHistorial
+from core.models import (
+    AlertaHistorial,
+    AppCampana,
+    AppCampanaAccion,
+    Celula,
+    Cliente,
+    Cuenta,
+    Tarea,
+)
 from core.registro import obtener_acciones
-from web.ui import cabecera, stat, divider
+from web.ui import cabecera, stat, divider, empty_state
 
 
 # Columnas de la "tabla de exitos" (mismo orden en pantalla y en el Excel).
@@ -389,3 +397,139 @@ def render(usuario: dict):
             )
     else:
         st.info("Aún no hay acciones registradas.")
+
+    divider()
+    _render_campanas_mwx_app()
+
+
+def _render_campanas_mwx_app() -> None:
+    """Campañas enviadas por el ejecutable MWX APP al servidor.
+
+    Lee `app_campana`/`app_campana_accion` (escribidas por `/v1/campana`).
+    El historial de acciones de arriba ya incluye los éxitos porque el API
+    también inserta en `registro_acciones`.
+    """
+    st.markdown("## Campañas del ejecutable (MWX APP)")
+    st.caption(
+        "Reportes que el ejecutable envía al terminar cada campaña. "
+        "Los éxitos también se suman al historial de acciones de arriba."
+    )
+    try:
+        with get_db_session() as db:
+            campanas = (
+                db.query(AppCampana)
+                .order_by(AppCampana.fecha.desc(), AppCampana.id.desc())
+                .limit(100)
+                .all()
+            )
+            filas = [
+                {
+                    "Fecha": (
+                        (campana.inicio or campana.fecha).strftime(
+                            "%Y-%m-%d %H:%M"
+                        )
+                        if (campana.inicio or campana.fecha)
+                        else ""
+                    ),
+                    "Usuario app": campana.usuario or "",
+                    "Exitosas": int(campana.exitosas or 0),
+                    "Fallidas": int(campana.fallidas or 0),
+                    "Planificadas": int(campana.total or 0),
+                    "Navegadores": int(campana.navegadores or 0),
+                    "_id": campana.campana_id,
+                }
+                for campana in campanas
+            ]
+    except Exception:
+        filas = []
+
+    if not filas:
+        empty_state(
+            "Aún no hay campañas del ejecutable. Cuando un usuario termine "
+            "una campaña, aparecerá aquí automáticamente."
+        )
+        return
+
+    total_exitosas = sum(fila["Exitosas"] for fila in filas)
+    total_fallidas = sum(fila["Fallidas"] for fila in filas)
+    usuarios = {fila["Usuario app"] for fila in filas if fila["Usuario app"]}
+    c1, c2, c3, c4 = st.columns(4, gap="small")
+    with c1:
+        stat(len(filas), "Campañas")
+    with c2:
+        stat(total_exitosas, "Éxitos totales")
+    with c3:
+        stat(total_fallidas, "Fallos totales")
+    with c4:
+        stat(len(usuarios), "Usuarios")
+
+    st.dataframe(
+        [{k: v for k, v in fila.items() if k != "_id"} for fila in filas],
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    opciones = {
+        f"{fila['Fecha']} · {fila['Usuario app'] or 'sin usuario'} · "
+        f"{fila['Exitosas']} éxitos · {str(fila['_id'])[:8]}": fila["_id"]
+        for fila in filas
+    }
+    seleccion = st.selectbox(
+        "Ver detalle de la campaña",
+        list(opciones),
+        key="reportes_campana_mwx_sel",
+    )
+    campana_id = opciones.get(seleccion)
+    if not campana_id:
+        return
+
+    try:
+        with get_db_session() as db:
+            acciones = (
+                db.query(AppCampanaAccion)
+                .filter(AppCampanaAccion.campana_id == campana_id)
+                .order_by(AppCampanaAccion.fecha.asc(), AppCampanaAccion.id.asc())
+                .all()
+            )
+            detalle = [
+                {
+                    "Fecha": (
+                        accion.fecha.strftime("%Y-%m-%d %H:%M")
+                        if accion.fecha
+                        else (accion.hora.strftime("%Y-%m-%d %H:%M") if accion.hora else "")
+                    ),
+                    "Usuario": accion.cuenta or "",
+                    "Tipo": accion.rol or "",
+                    "Resultado": _resultado_accion(accion.rol, accion.url)[0],
+                    "Link": _resultado_accion(accion.rol, accion.url)[1],
+                }
+                for accion in acciones
+            ]
+    except Exception:
+        detalle = []
+
+    if not detalle:
+        st.info("Esta campaña no registró acciones exitosas.")
+        return
+
+    st.caption(
+        f"✅ {len(detalle)} éxito(s) de la campaña. "
+        "Se muestran las cuentas, la acción y el link capturado."
+    )
+    st.dataframe(
+        detalle,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Link": st.column_config.LinkColumn("Link", display_text="🔗 Abrir"),
+        },
+    )
+    datos_excel = _excel_exitos_bytes(_filas_con_separacion(detalle))
+    if datos_excel:
+        st.download_button(
+            "⬇️ Descargar campaña (.xlsx)",
+            data=datos_excel,
+            file_name=f"campana_mwx_{campana_id[:12]}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="dl_campana_mwx_excel",
+        )

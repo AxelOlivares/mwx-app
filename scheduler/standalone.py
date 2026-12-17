@@ -42,8 +42,8 @@ def main():
         raise
 
     logger.info(
-        "Scheduler standalone en ejecución (tareas cada 30s + calentamiento y "
-        "alertas 24/7 según ALERTAS_*)"
+        "Scheduler standalone en ejecución (tareas cada 60s + calentamiento "
+        "en días alternos y alertas según ALERTAS_*)"
     )
 
     # Mantener vivo el hilo principal. El BackgroundScheduler de APScheduler

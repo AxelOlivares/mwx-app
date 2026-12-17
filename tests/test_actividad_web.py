@@ -385,25 +385,16 @@ def run(check):
     opciones = constantes.get("OPCIONES") or []
     categorias = constantes.get("CATEGORIAS") or []
     check(
-        "app: la operacion Actividad esta en OPCIONES y en una categoria",
-        "✍️ Actividad" in opciones
-        and any("✍️ Actividad" in ops for _, ops in categorias),
+        "app: la activacion/actividad NO se expone en el dashboard servidor",
+        "✍️ Actividad" not in opciones
+        and "🎯 Activación Masiva" not in opciones
+        and "🖥️ Local (flota)" not in opciones,
         f"(opciones={len(opciones)})",
     )
     check(
-        "app: la operacion vive en la categoria de automatizacion Twitter",
-        any(
-            "✍️ Actividad" in ops and "Automatización" in nombre
-            for nombre, ops in categorias
-        ),
-    )
-    check(
-        "app: dispatch de Actividad importa la pagina y va ANTES del prefijo "
-        "generico de Change.org",
-        "from web.operaciones.actividad import render" in fuente_app
-        and 'startswith("✍️ Actividad")' in fuente_app
-        and fuente_app.index('startswith("✍️ Actividad")')
-        < fuente_app.index('startswith("✍️")'),
+        "app: dispatch de Actividad retirado del dashboard servidor",
+        "from web.operaciones.actividad import render" not in fuente_app
+        and 'startswith("✍️ Actividad")' not in fuente_app,
     )
 
     # ---------------- 5) Cableado en activacion_masiva.py ----------------

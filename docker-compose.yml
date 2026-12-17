@@ -1,8 +1,8 @@
 version: '3.8'
 
 services:
-  # Todo en uno, igual que en Railway (supervisord): xvfb + dashboard web
-  # (Streamlit) + scheduler + bot interno de Telegram (@enigmawebi_bot,
+  # Todo en uno, igual que en Railway (supervisord): dashboard web
+  # (Streamlit) + scheduler headless + bot interno de Telegram (@enigmawebi_bot,
   # TELEGRAM_BOT_TOKEN) + bot de clientes (@vrf2fa_bot,
   # TELEGRAM_CLIENTES_BOT_TOKEN), todos en el MISMO contenedor.
   # Los dos tokens deben ser DISTINTOS entre sí.

@@ -1315,6 +1315,49 @@ def _test_ui(check) -> None:
                     app.pantalla_actual == "login"
                     and app._boton_login.cget("text") == "Entrar",
                 )
+                check(
+                    "ui: login tiene boton para mostrar/ocultar contrasena",
+                    app._boton_ver_password is not None
+                    and app._boton_ver_password.cget("text") == "Ver"
+                    and app._entrada_password.cget("show") == "\u2022",
+                )
+                app._alternar_password()
+                raiz.update_idletasks()
+                check(
+                    "ui: mostrar contrasena alterna el campo y el boton",
+                    app._entrada_password.cget("show") == ""
+                    and app._boton_ver_password.cget("text") == "Ocultar",
+                )
+                app._alternar_password()
+                check(
+                    "ui: ocultar contrasena vuelve al estado seguro",
+                    app._entrada_password.cget("show") == "\u2022"
+                    and app._boton_ver_password.cget("text") == "Ver",
+                )
+                check(
+                    "ui: login tiene boton de actualizar servidor",
+                    app._boton_refrescar is not None
+                    and app._boton_refrescar.cget("text")
+                    == "Actualizar servidor",
+                )
+                consultar_original = ui.updater.consultar
+                try:
+                    ui.updater.consultar = lambda *a, **k: {
+                        "ok": True,
+                        "version": "1.1.7",
+                        "requerida": False,
+                        "obligatoria": False,
+                    }
+                    app._worker_refrescar_servidor()
+                    app._procesar_cola()
+                    raiz.update_idletasks()
+                    check(
+                        "ui: actualizar servidor confirma la conexion",
+                        "Servidor actualizado"
+                        in app._lbl_error.cget("text"),
+                    )
+                finally:
+                    ui.updater.consultar = consultar_original
                 app._hacer_login()
                 raiz.update_idletasks()
                 check(

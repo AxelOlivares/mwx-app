@@ -72,6 +72,36 @@ def obtener_usuario_actual(
     return usuario
 
 
+def _usuarios_coordinadores() -> set[str]:
+    """Usernames con permiso de coordinador via `MWX_COORDINADOR_USERS` (CSV)."""
+    crudo = os.environ.get("MWX_COORDINADOR_USERS", "") or ""
+    return {
+        parte.strip().lower()
+        for parte in str(crudo).split(",")
+        if parte and parte.strip()
+    }
+
+
+def es_usuario_coordinador(usuario) -> bool:
+    """True si el usuario puede usar los endpoints `/v1/admin/*`."""
+    if bool(getattr(usuario, "es_coordinador", False)):
+        return True
+    username = str(getattr(usuario, "username", "") or "").strip().lower()
+    return bool(username) and username in _usuarios_coordinadores()
+
+
+def obtener_usuario_coordinador(
+    usuario: AppUsuario = Depends(obtener_usuario_actual),
+) -> AppUsuario:
+    """Exige un usuario valido con permiso de coordinador (403 si no)."""
+    if not es_usuario_coordinador(usuario):
+        raise _error(
+            status.HTTP_403_FORBIDDEN,
+            "se requieren permisos de coordinador",
+        )
+    return usuario
+
+
 # ---------------------------------------------------------------------------
 # Rate limit de login (memoria del proceso, suficiente para el ejecutable)
 # ---------------------------------------------------------------------------

@@ -19,8 +19,8 @@ CLAVE_RESULTADO_ALERTAS = "alertas_ultimo_resultado"
 # Caption de estado (sin intervalos fijos: el job 24/7 vive en el scheduler).
 CAPTION_AUTOMATICO = (
     "🔁 En Railway las alertas también se ejecutan de forma automática cada "
-    "pocas horas mediante el job del scheduler (según configuración). Este "
-    "botón es para forzar una ejecución manual inmediata."
+    "6 h (configurable con ALERTAS_INTERVALO_MIN) mediante el job del "
+    "scheduler. Este botón es para forzar una ejecución manual inmediata."
 )
 
 # Aviso cuando el motor detecta alertas pero NO las envía a Telegram

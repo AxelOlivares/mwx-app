@@ -311,11 +311,9 @@ class Settings(BaseSettings):
     # Selenium
     chrome_driver_path: Optional[str] = None
     headless: bool = Field(default_factory=_headless_por_defecto, env="HEADLESS")
-    # 3 navegadores permiten ~200+ publicaciones/hora (cada navegador ejecuta
-    # una cuenta a la vez). Bajalo a 1 si el proxy va justo de GB/RAM; subelo
-    # solo con margen. Tambien se ajusta desde el campo "Navegadores
-    # simultaneos" de la operacion Activacion Masiva.
-    max_browsers: int = Field(default=3, env="MAX_BROWSERS")
+    # Servidor/Railway: 1 navegador por defecto para mantener estable el
+    # contenedor. Las activaciones masivas corren en local con los ejecutables.
+    max_browsers: int = Field(default=1, env="MAX_BROWSERS")
     
     # Rate Limiting
     twitter_delay_min: float = 2.5
@@ -415,7 +413,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("ALERTAS_ACTIVO", "alertas_activo"),
     )
     alertas_intervalo_min: int = Field(
-        default=60,
+        default=360,
         env="ALERTAS_INTERVALO_MIN",
         validation_alias=AliasChoices(
             "ALERTAS_INTERVALO_MIN", "alertas_intervalo_min"

@@ -598,6 +598,57 @@ def _probar_configuracion(check) -> None:
             mwx_app.obtener_sesion = original_sesion
             mwx_app.limpiar_cache_app()
 
+        # ---- Reparto de acciones por cuenta (numero / porcentaje) ----
+        res_rep = mwx_app.guardar_config_app(
+            uid,
+            {
+                "reparto_modo": "porcentaje",
+                "conteo_por_rol": {
+                    "hashtags": 50,
+                    "cita": 30,
+                    "rt": 20,
+                    "inventado": 9,
+                },
+                "imagenes_por_cuenta": 2,
+                "probabilidad_imagen": 40,
+            },
+        )
+        leida_rep = mwx_app.obtener_config_app(uid)
+        check(
+            "config: reparto porcentual se guarda y se lee",
+            res_rep.get("ok") is True
+            and res_rep["config"]["reparto_modo"] == "porcentaje"
+            and res_rep["config"]["conteo_por_rol"]
+            == {"hashtags": 50, "cita": 30, "rt": 20}
+            and res_rep["config"]["imagenes_por_cuenta"] == -1
+            and res_rep["config"]["probabilidad_imagen"] == 40
+            and leida_rep["reparto_modo"] == "porcentaje"
+            and leida_rep["conteo_por_rol"]
+            == {"hashtags": 50, "cita": 30, "rt": 20},
+            str(leida_rep),
+        )
+        res_num = mwx_app.guardar_config_app(
+            uid,
+            {
+                "reparto_modo": "numero",
+                "conteo_por_rol": {"hashtags": 2, "cita": 1, "rt": 90},
+                "imagenes_por_cuenta": 2,
+                "probabilidad_imagen": 50,
+            },
+        )
+        leida_num = mwx_app.obtener_config_app(uid)
+        check(
+            "config: reparto numerico acota y guarda posts con imagen",
+            res_num.get("ok") is True
+            and res_num["config"]["reparto_modo"] == "numero"
+            and res_num["config"]["conteo_por_rol"]
+            == {"hashtags": 2, "cita": 1, "rt": 49}
+            and res_num["config"]["imagenes_por_cuenta"] == 2
+            and res_num["config"]["probabilidad_imagen"] == 50
+            and leida_num["imagenes_por_cuenta"] == 2,
+            str(res_num.get("config")),
+        )
+
         # ---- Imagenes (carpeta temporal) ----
         archivo = _ArchivoFalso("Foto Verano.PNG", b"\x89PNG-falso")
         nombres, errores = mwx_app.guardar_imagenes_mwx("ana.admin", [archivo], [])

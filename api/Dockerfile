@@ -17,6 +17,10 @@ RUN pip install --no-cache-dir -r /app/requirements-api.txt
 # Solo lo que la API necesita (core es de SOLO LECTURA para esta API).
 COPY core /app/core
 COPY api /app/api
+# Versiones de los ejecutables (solo __init__.py) para `version_actual(app)`.
+COPY mwx_app/__init__.py /app/mwx_app/__init__.py
+COPY mwx_branding/__init__.py /app/mwx_branding/__init__.py
+COPY mwx_coordinador/__init__.py /app/mwx_coordinador/__init__.py
 
 EXPOSE 8000
 

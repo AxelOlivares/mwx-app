@@ -17,10 +17,10 @@ from web.sidebar import render_sidebar
 
 # Configuración de la página
 st.set_page_config(
-    page_title="MWX.app - Dashboard",
-    page_icon="📡",
+    page_title="MWX · Centro de operaciones",
+    page_icon="⚙️",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
 
@@ -38,15 +38,11 @@ inyectar_css()
 
 
 OPCIONES = [
+    "🏠 Inicio",
     "📰 Posts / Mantenimientos",
     "⏰ Reparto por Hora",
     "📅 Calendario: Programación",
     "🖼️ Multimedia",
-    "⚡ RTS / Activaciones",
-    "🎯 Activación Masiva",
-    "✍️ Actividad",
-    "🖥️ Local (flota)",
-    "❤️ Influencia: Likes",
     "🚩 Reportar Posts",
     "🚨 Alertas",
     "💬 Crisis: Respuestas",
@@ -71,6 +67,12 @@ OPCIONES_CREAR = ["🗂️ Cuentas: Perfiles, Secciones & Nombres"]
 # preselecciona su categoría.
 CATEGORIAS = [
     (
+        "🏠 Inicio",
+        [
+            "🏠 Inicio",
+        ],
+    ),
+    (
         "✍️ Publicar y programar",
         [
             "📰 Posts / Mantenimientos",
@@ -80,19 +82,9 @@ CATEGORIAS = [
         ],
     ),
     (
-        "⚡ Automatización Twitter",
-        [
-            "⚡ RTS / Activaciones",
-            "🎯 Activación Masiva",
-            "✍️ Actividad",
-            "🖥️ Local (flota)",
-            "❤️ Influencia: Likes",
-            "🚩 Reportar Posts",
-        ],
-    ),
-    (
         "📡 Monitoreo y respuesta",
         [
+            "🚩 Reportar Posts",
             "🚨 Alertas",
             "💬 Crisis: Respuestas",
             "👥 Grupos: Reciprocidad",
@@ -113,21 +105,17 @@ CATEGORIAS = [
     ),
 ]
 
-# Operación que se abre al entrar sin `?op=` (landing histórica del dashboard).
-OPERACION_POR_DEFECTO = "🚨 Alertas"
+# Operación que se abre al entrar sin `?op=` (la cabina del dashboard).
+OPERACION_POR_DEFECTO = "🏠 Inicio"
 
 # Etiquetas cortas y legibles para las píldoras de operación. Las claves
 # reales NO cambian (dispatch, `?op=` y `web_nav_selector` siguen usándolas).
 ETIQUETAS_OPERACION = {
+    "🏠 Inicio": "Inicio",
     "📰 Posts / Mantenimientos": "Publicar",
     "⏰ Reparto por Hora": "Reparto por hora",
     "📅 Calendario: Programación": "Calendario",
     "🖼️ Multimedia": "Multimedia",
-    "⚡ RTS / Activaciones": "RT y activaciones",
-    "🎯 Activación Masiva": "Activación masiva",
-    "✍️ Actividad": "Actividad",
-    "🖥️ Local (flota)": "Local",
-    "❤️ Influencia: Likes": "Likes",
     "🚩 Reportar Posts": "Reportar",
     "🚨 Alertas": "Alertas",
     "💬 Crisis: Respuestas": "Crisis",
@@ -150,8 +138,20 @@ def _etiqueta_operacion(operacion: str) -> str:
     return ETIQUETAS_OPERACION.get(operacion, operacion)
 
 
+# Etiquetas cortas de las categorías: caben en una sola línea y el panel se
+# entiende sin leer frases largas. Las operaciones mantienen sus claves.
+ETIQUETAS_CATEGORIA = {
+    "🏠 Inicio": "Inicio",
+    "✍️ Publicar y programar": "Publicar",
+    "📡 Monitoreo y respuesta": "Monitorear",
+    "📊 Datos y cuentas": "Datos",
+}
+
+
 def _etiqueta_categoria(nombre: str) -> str:
-    """Categoría sin el emoji inicial, en sentence case."""
+    """Etiqueta corta de una categoría (sin emoji)."""
+    if nombre in ETIQUETAS_CATEGORIA:
+        return ETIQUETAS_CATEGORIA[nombre]
     partes = str(nombre or "").strip().split(" ", 1)
     if len(partes) == 2 and partes[0] and not partes[0][0].isalnum():
         return partes[1].strip()
@@ -255,27 +255,59 @@ def _recuperar_sesion() -> bool:
 
 def _login():
     st.markdown('<div class="mw-auth-spacer"></div>', unsafe_allow_html=True)
-    _, centro, _ = st.columns([1, 1.15, 1])
-    with centro:
+    hero, acceso = st.columns([1.12, 1], gap="large", vertical_alignment="center")
+    with hero:
         st.markdown(
             """
-            <div class="mw-auth-brand">
-                <div class="mw-brand__mark" aria-hidden="true">M</div>
-                <div>
-                    <div class="mw-brand__name">MWX</div>
-                    <div class="mw-brand__sub">Centro de operaciones</div>
+            <section class="mw-login-hero">
+                <p class="mw-login-hero__eyebrow">MWX · Centro de operaciones</p>
+                <h1>Toda tu operación de X, en una sola cabina.</h1>
+                <p class="mw-login-hero__lead">
+                    Publica, programa y mide tu flota sin saltar entre
+                    herramientas. Un panel, un equipo, una sola verdad.
+                </p>
+                <div class="mw-login-features">
+                    <div class="mw-login-feature">
+                        <span aria-hidden="true">👥</span>
+                        <div><strong>Flota conectada</strong>
+                        <p>Cuentas por sección, tier y estado de sesión.</p></div>
+                    </div>
+                    <div class="mw-login-feature">
+                        <span aria-hidden="true">⚡</span>
+                        <div><strong>Mantenimiento al día</strong>
+                        <p>Publicaciones programadas y alertas en un solo lugar.</p></div>
+                    </div>
+                    <div class="mw-login-feature">
+                        <span aria-hidden="true">📊</span>
+                        <div><strong>Decisiones con datos</strong>
+                        <p>Reportes, links y verificación cuenta por cuenta.</p></div>
+                    </div>
                 </div>
-            </div>
+                <p class="mw-login-hero__foot">MWX · Acceso restringido</p>
+            </section>
             """,
             unsafe_allow_html=True,
         )
 
+    with acceso:
         with st.container(key="login_card"):
             st.markdown(
-                '<div class="mw-auth-title">Iniciar sesión</div>',
+                """
+                <div class="mw-auth-brand">
+                    <div class="mw-brand__mark" aria-hidden="true">M</div>
+                    <div>
+                        <div class="mw-brand__name">MWX</div>
+                        <div class="mw-brand__sub">Centro de operaciones</div>
+                    </div>
+                </div>
+                """,
                 unsafe_allow_html=True,
             )
-            st.caption("Acceso para el equipo de MW Group.")
+            st.markdown(
+                '<div class="mw-auth-title">Entra a tu panel</div>',
+                unsafe_allow_html=True,
+            )
+            st.caption("Usa el usuario que te asignó el administrador.")
 
             with st.form("login_form_web"):
                 username = st.text_input(
@@ -290,7 +322,7 @@ def _login():
                     help="Si no la recuerdas, pide a un administrador que la restablezca.",
                 )
                 submitted = st.form_submit_button(
-                    "Entrar", type="primary", use_container_width=True
+                    "Entrar al panel", type="primary", use_container_width=True
                 )
 
             if submitted:
@@ -361,6 +393,20 @@ def main():
         _etiqueta_categoria(nombre): nombre for nombre, _ in categorias
     }
 
+    # Marca compacta para móvil (cuando el sidebar arranca colapsado).
+    st.markdown(
+        """
+        <div class="mw-mobile-brand">
+            <div class="mw-brand__mark" aria-hidden="true">M</div>
+            <div>
+                <div class="mw-brand__name">MWX</div>
+                <div class="mw-brand__sub">Centro de operaciones</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
     # Si la operación cambió fuera de las píldoras (deep-link o accesos
     # rápidos del sidebar), la categoría se recalcula. Al pulsar una píldora
     # el selector todavía no cambió, así que no se pisa la selección.
@@ -407,17 +453,19 @@ def main():
         # La operación vino de fuera (sidebar/URL): sincroniza la píldora.
         st.session_state[pills_key] = _etiqueta_operacion(actual)
 
-    etiqueta_seleccionada = st.pills(
-        "Operación",
-        etiquetas_por_categoria[categoria],
-        key=pills_key,
-        selection_mode="single",
-        label_visibility="collapsed",
-    )
-    if etiqueta_seleccionada:
-        operacion_seleccionada = ETIQUETAS_INVERSAS.get(etiqueta_seleccionada)
-        if operacion_seleccionada in opciones_categoria:
-            st.session_state["web_nav_selector"] = operacion_seleccionada
+    # Las categorías con una sola operación (Inicio) no repiten la píldora.
+    if len(opciones_categoria) > 1:
+        etiqueta_seleccionada = st.pills(
+            "Operación",
+            etiquetas_por_categoria[categoria],
+            key=pills_key,
+            selection_mode="single",
+            label_visibility="collapsed",
+        )
+        if etiqueta_seleccionada:
+            operacion_seleccionada = ETIQUETAS_INVERSAS.get(etiqueta_seleccionada)
+            if operacion_seleccionada in opciones_categoria:
+                st.session_state["web_nav_selector"] = operacion_seleccionada
 
     seleccion = st.session_state["web_nav_selector"]
     st.session_state["operacion_actual"] = seleccion
@@ -433,20 +481,14 @@ def main():
         except Exception:
             pass
     
-    if seleccion.startswith("📰"):
+    if seleccion.startswith("🏠"):
+        from web.operaciones.inicio import render
+        render(usuario)
+    elif seleccion.startswith("📰"):
         from web.operaciones.posts import render
         render(usuario)
     elif seleccion.startswith("⏰"):
         from web.operaciones.reparto_hora import render
-        render(usuario)
-    elif seleccion.startswith("⚡"):
-        from web.operaciones.rts import render
-        render(usuario)
-    elif seleccion.startswith("🎯"):
-        from web.operaciones.activacion_masiva import render
-        render(usuario)
-    elif seleccion.startswith("🖥️"):
-        from web.operaciones.local import render
         render(usuario)
     elif seleccion.startswith("🚨"):
         from web.operaciones.alertas import render
@@ -460,16 +502,8 @@ def main():
     elif seleccion.startswith("📋"):
         from web.operaciones.resumenes import render
         render(usuario)
-    elif seleccion.startswith("✍️ Actividad"):
-        # Prefijo mas especifico que Change.org ("✍️"): debe ir ANTES para que
-        # la actividad no caiga en la rama generica de Change.org.
-        from web.operaciones.actividad import render
-        render(usuario)
     elif seleccion.startswith("✍️"):
         from web.operaciones.change import render
-        render(usuario)
-    elif seleccion.startswith("❤️"):
-        from web.operaciones.likes import render
         render(usuario)
     elif seleccion.startswith("🚩"):
         from web.operaciones.reportar import render

@@ -37,6 +37,7 @@ Thumbs.db
 
 # MWX APP (desktop)
 data/mwx_machine.json
+data/mwx_coordinador_machine.json
 data/mwx_sesion.json
 data/mwx_recordar.json
 data/logs/mwx_app.log

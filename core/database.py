@@ -123,6 +123,7 @@ def init_db():
     Base.metadata.create_all(bind=engine)
     _migrar_columnas()
     _migrar_columnas_app_config()
+    _migrar_columnas_app_usuario()
     _resincronizar_secuencias()
 
 
@@ -375,6 +376,10 @@ def _migrar_columnas():
 # Columnas nuevas de `app_config` (configuracion de campana del ejecutable MWX).
 APP_CONFIG_NAVEGADORES_SQL = "navegadores INTEGER DEFAULT 1"
 APP_CONFIG_SIN_IMAGENES_SQL = "sin_imagenes BOOLEAN DEFAULT TRUE"
+APP_CONFIG_REPARTO_MODO_SQL = "reparto_modo VARCHAR(20) DEFAULT 'numero'"
+APP_CONFIG_CONTEO_ROL_SQL = "conteo_por_rol TEXT DEFAULT '{}'"
+APP_CONFIG_IMAGENES_CUENTA_SQL = "imagenes_por_cuenta INTEGER DEFAULT -1"
+APP_CONFIG_PROBABILIDAD_IMAGEN_SQL = "probabilidad_imagen INTEGER DEFAULT 100"
 
 
 def _migrar_app_config_sqlite(conn) -> bool:
@@ -401,6 +406,17 @@ def _migrar_app_config_sqlite(conn) -> bool:
             text(f"ALTER TABLE app_config ADD COLUMN {APP_CONFIG_SIN_IMAGENES_SQL}")
         )
         agregada = True
+    for nombre, definicion in (
+        ("reparto_modo", APP_CONFIG_REPARTO_MODO_SQL),
+        ("conteo_por_rol", APP_CONFIG_CONTEO_ROL_SQL),
+        ("imagenes_por_cuenta", APP_CONFIG_IMAGENES_CUENTA_SQL),
+        ("probabilidad_imagen", APP_CONFIG_PROBABILIDAD_IMAGEN_SQL),
+    ):
+        if nombre not in columnas:
+            conn.execute(
+                text(f"ALTER TABLE app_config ADD COLUMN {definicion}")
+            )
+            agregada = True
     return agregada
 
 
@@ -428,6 +444,10 @@ def _migrar_columnas_app_config():
             for definicion in (
                 APP_CONFIG_NAVEGADORES_SQL,
                 APP_CONFIG_SIN_IMAGENES_SQL,
+                APP_CONFIG_REPARTO_MODO_SQL,
+                APP_CONFIG_CONTEO_ROL_SQL,
+                APP_CONFIG_IMAGENES_CUENTA_SQL,
+                APP_CONFIG_PROBABILIDAD_IMAGEN_SQL,
             ):
                 conn.execute(
                     text(
@@ -437,3 +457,47 @@ def _migrar_columnas_app_config():
                 )
     except Exception as e:
         logger.warning(f"Migracion de app_config no aplicada: {e}")
+
+
+# Columna nueva de `app_usuario` (acceso al ejecutable MWX COORDINADOR).
+APP_USUARIO_COORDINADOR_SQL = "es_coordinador BOOLEAN DEFAULT FALSE"
+
+
+def _migrar_app_usuario_sqlite(conn) -> bool:
+    """Agrega `es_coordinador` a `app_usuario` si falta (SQLite). Idempotente."""
+    from sqlalchemy import text
+
+    columnas = [fila[1] for fila in conn.execute(text("PRAGMA table_info(app_usuario)"))]
+    if not columnas or "es_coordinador" in columnas:
+        return False
+    conn.execute(
+        text(
+            "ALTER TABLE app_usuario ADD COLUMN "
+            f"{APP_USUARIO_COORDINADOR_SQL}"
+        )
+    )
+    return True
+
+
+def _migrar_columnas_app_usuario():
+    """Migracion idempotente de `es_coordinador` en `app_usuario`."""
+    from sqlalchemy import text
+
+    try:
+        if _ES_SQLITE:
+            with engine.connect() as conn:
+                if _migrar_app_usuario_sqlite(conn):
+                    logger.info(
+                        "Migracion: columna 'es_coordinador' agregada a app_usuario"
+                    )
+                conn.commit()
+            return
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "ALTER TABLE app_usuario ADD COLUMN IF NOT EXISTS "
+                    f"{APP_USUARIO_COORDINADOR_SQL}"
+                )
+            )
+    except Exception as e:
+        logger.warning(f"Migracion de app_usuario no aplicada: {e}")

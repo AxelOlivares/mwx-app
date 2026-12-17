@@ -19,6 +19,7 @@ from mwx_app.config import normalizar_url_api
 TIMEOUT_LOGIN = 20
 TIMEOUT_IMAGEN = 60
 TIMEOUT_EVENTO = 8
+TIMEOUT_CAMPANA = 60
 
 MENSAJE_SIN_CONEXION = (
     "No hay conexión con el servidor. Revisa tu internet e inténtalo de nuevo."
@@ -310,6 +311,20 @@ class MWXClient:
         )
         datos = self._json(respuesta, "evento")
         return bool(datos.get("ok", True))
+
+    def registrar_campana(
+        self, token: str, payload: dict, timeout: Optional[int] = None
+    ) -> dict:
+        """``POST /v1/campana`` con el resumen y las acciones exitosas."""
+        cuerpo = payload if isinstance(payload, dict) else {}
+        respuesta = self._pedir(
+            "POST",
+            "/v1/campana",
+            token=token,
+            cuerpo=cuerpo,
+            timeout=timeout or TIMEOUT_CAMPANA,
+        )
+        return self._json(respuesta, "campana")
 
     def marcar_suspendidas(
         self, token: str, usuarios, motivo: str = ""

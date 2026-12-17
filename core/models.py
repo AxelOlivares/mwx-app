@@ -285,6 +285,8 @@ class AppUsuario(Base):
     password_hash = Column(String(256), default="", nullable=False)
     nombre = Column(String(150), default="")
     activo = Column(Boolean, default=True, nullable=False)
+    # Coordinador: puede usar el ejecutable MWX COORDINADOR (endpoints /v1/admin).
+    es_coordinador = Column(Boolean, default=False)
     # Se incrementa al revocar sesiones; el token firmado lleva `tv` y la API
     # lo compara contra este valor para invalidar tokens anteriores.
     token_version = Column(Integer, default=0, nullable=False)
@@ -340,6 +342,16 @@ class AppConfig(Base):
     sin_imagenes = Column(Boolean, default=True)
     imagenes = Column(Text, default="[]")
     permitir_ajustes = Column(Boolean, default=False)
+    # Reparto de acciones por cuenta configurado por el coordinador:
+    # `reparto_modo` = "numero" (cantidades) o "porcentaje" (% del total).
+    reparto_modo = Column(String(20), default="numero")
+    # JSON {"hashtags": n, "cita": n, "rt": n, "comentario": n, "like": n}.
+    conteo_por_rol = Column(Text, default="{}")
+    # -1 = sin cantidad exacta (usar probabilidad_imagen); >=0 = posts con
+    # imagen por cuenta (modo numero).
+    imagenes_por_cuenta = Column(Integer, default=-1)
+    # % de posts (hashtags) que llevan imagen (0-100).
+    probabilidad_imagen = Column(Integer, default=100)
     actualizado = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
@@ -394,6 +406,57 @@ class AppEvento(Base):
     )
     tipo = Column(String(50), default="")
     detalle = Column(Text, default="")
+    fecha = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class AppCampana(Base):
+    """Resumen de una campaña ejecutada desde el ejecutable MWX APP.
+
+    El ejecutable la envía al terminar (``/v1/campana``) con los contadores y
+    las acciones exitosas. La misma ``campana_id`` es idempotente: un reintento
+    actualiza el resumen y no duplica las acciones.
+    """
+
+    __tablename__ = "app_campana"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    campana_id = Column(String(80), unique=True, index=True, nullable=False)
+    usuario_id = Column(
+        Integer, ForeignKey("app_usuario.id"), nullable=True, index=True
+    )
+    usuario = Column(String(100), default="", index=True)
+    machine_id = Column(String(120), default="")
+    inicio = Column(DateTime, nullable=True)
+    fin = Column(DateTime, nullable=True)
+    exitosas = Column(Integer, default=0)
+    fallidas = Column(Integer, default=0)
+    omitidas = Column(Integer, default=0)
+    total = Column(Integer, default=0)
+    navegadores = Column(Integer, default=0)
+    resumen = Column(Text, default="{}")
+    fecha = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class AppCampanaAccion(Base):
+    """Acción EXITOSA de una campaña del MWX APP (link y cuenta de X).
+
+    ``clave`` es única para que un reintento del ejecutable no duplique filas
+    ni el registro correspondiente en ``registro_acciones``.
+    """
+
+    __tablename__ = "app_campana_accion"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    campana_id = Column(String(80), default="", index=True, nullable=False)
+    usuario_id = Column(
+        Integer, ForeignKey("app_usuario.id"), nullable=True, index=True
+    )
+    cuenta = Column(String(100), default="", index=True)
+    rol = Column(String(30), default="")
+    url = Column(Text, default="")
+    detalle = Column(Text, default="")
+    hora = Column(DateTime, nullable=True)
+    clave = Column(String(120), unique=True, index=True, nullable=False)
     fecha = Column(DateTime, default=datetime.utcnow, index=True)
 
 

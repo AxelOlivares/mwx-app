@@ -36,8 +36,8 @@ from loguru import logger
 _UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
-# Plataformas por defecto (paridad con el viejo auto_alertas.py).
-_PLATAFORMAS_DEFAULT = ("google", "twitter", "facebook", "instagram")
+# Plataformas por defecto: Google News + busqueda site:x.com (menos queries).
+_PLATAFORMAS_DEFAULT = ("google", "twitter")
 
 
 def _plataformas_desde_env() -> dict:

@@ -209,10 +209,10 @@ def run(check):
     )
     caption_automatico = pagina.CAPTION_AUTOMATICO
     check(
-        "alertas: caption avisa ejecucion automatica cada pocas horas segun "
-        "configuracion (job del scheduler) y ejecucion manual",
-        "automática cada pocas horas" in caption_automatico
-        and "según configuración" in caption_automatico
+        "alertas: caption avisa ejecucion automatica cada 6 h configurable "
+        "(job del scheduler) y ejecucion manual",
+        "automática cada 6 h" in caption_automatico
+        and "ALERTAS_INTERVALO_MIN" in caption_automatico
         and "job del scheduler" in caption_automatico
         and "ejecución manual" in caption_automatico,
         caption_automatico,
@@ -284,7 +284,7 @@ def run(check):
         check(
             "alertas: el boton manual y el caption de automatico estan presentes",
             any(b.key == "btn_ejecutar_alertas" for b in at.button)
-            and any("pocas horas" in t for t in textos),
+            and any("6 h" in t for t in textos),
         )
 
     # ------------------------------------------------------------------ #

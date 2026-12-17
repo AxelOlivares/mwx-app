@@ -13,12 +13,14 @@ marcador ``data/.campana_activa`` al lanzar la campana y lo borra al terminar;
 si el archivo no existe o es viejo (mas de 90 minutos) se considera libre.
 
 Variables de entorno (todas opcionales; valor invalido -> default):
-    CALENTAMIENTO_ACTIVO    "1"  (0 = apagado; el job ni siquiera se registra)
-    CALENTAMIENTO_MIN_MIN   "15" (minutos minimos entre tandas)
-    CALENTAMIENTO_MAX_MIN   "45" (minutos maximos entre tandas)
-    CALENTAMIENTO_GAP_HORAS "12" (horas sin repetir la misma cuenta)
-    CALENTAMIENTO_POSTS     "1"  (publicaciones por tanda; 1..10)
-    CALENTAMIENTO_USAR_IA   "1"  (0 = forzar el fallback local, sin OpenAI)
+    CALENTAMIENTO_ACTIVO        "1"  (0 = apagado; el job ni siquiera se registra)
+    CALENTAMIENTO_MIN_MIN       "15" (minutos minimos de espera a la primera tanda)
+    CALENTAMIENTO_MAX_MIN       "45" (minutos maximos de espera a la primera tanda)
+    CALENTAMIENTO_GAP_HORAS     "12" (horas sin repetir la misma cuenta)
+    CALENTAMIENTO_POSTS         "1"  (publicaciones por tanda; 1..10)
+    CALENTAMIENTO_USAR_IA       "1"  (0 = forzar el fallback local, sin OpenAI)
+    CALENTAMIENTO_DIAS_ALTERNOS "1"  (1 = solo dias alternos; 0 = todos los dias)
+    CALENTAMIENTO_UNA_POR_DIA   "1"  (1 = maximo una tanda por dia activo)
 
 Nunca lanza: cualquier error se registra y se devuelve un resultado vacio para
 que el job de APScheduler siga vivo.
@@ -29,7 +31,7 @@ import json
 import os
 import random
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from loguru import logger
@@ -44,6 +46,8 @@ from core.perfiles import colocar_hashtag_en_medio, tiene_hashtag
 ARCHIVO_CAMPANA_REL = "data/.campana_activa"
 #: Un marcador mas viejo que esto se considera abandonado (campana muerta).
 CAMPANA_VIGENCIA_SEG = 90 * 60
+#: Ultimo dia (ISO) en que se programo una tanda (para una por dia).
+ARCHIVO_ESTADO_REL = "data/.calentamiento_ultimo_dia"
 
 _DEFECTOS = {
     "activo": True,
@@ -52,6 +56,8 @@ _DEFECTOS = {
     "gap_horas": 12,
     "posts": 1,
     "usar_ia": True,
+    "dias_alternos": True,
+    "una_por_dia": True,
 }
 
 #: Proxima tanda (time.monotonic). None = primera pasada: solo programa la hora.
@@ -116,6 +122,12 @@ def config_calentamiento() -> dict:
             "gap_horas": max(0, _env_int("CALENTAMIENTO_GAP_HORAS", _DEFECTOS["gap_horas"])),
             "posts": max(1, min(10, _env_int("CALENTAMIENTO_POSTS", _DEFECTOS["posts"]))),
             "usar_ia": _env_bool("CALENTAMIENTO_USAR_IA", _DEFECTOS["usar_ia"]),
+            "dias_alternos": _env_bool(
+                "CALENTAMIENTO_DIAS_ALTERNOS", _DEFECTOS["dias_alternos"]
+            ),
+            "una_por_dia": _env_bool(
+                "CALENTAMIENTO_UNA_POR_DIA", _DEFECTOS["una_por_dia"]
+            ),
         }
     except Exception as e:  # noqa: BLE001
         logger.error(f"Calentamiento: config invalida, uso defaults: {e}")
@@ -141,6 +153,45 @@ def campana_activa() -> bool:
     except Exception as e:  # noqa: BLE001
         logger.debug(f"Calentamiento: no se pudo leer el marcador de campana: {e}")
         return False
+
+
+def es_dia_activo(fecha=None) -> bool:
+    """True si hoy toca calentamiento (dias alternos por numero de dia).
+
+    Con ``dias_alternos=False`` todos los dias son activos. Usa la fecha
+    local del contenedor (TZ America/Mexico_City en Railway) y nunca lanza.
+    """
+    try:
+        cfg = config_calentamiento()
+        if not cfg.get("dias_alternos", True):
+            return True
+        dia = fecha or date.today()
+        return (dia.toordinal() % 2) == 0
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"Calentamiento: no se pudo calcular dia activo: {e}")
+        return True
+
+
+def _leer_ultimo_dia() -> str:
+    """ISO del ultimo dia programado ('' si no existe o falla). Nunca lanza."""
+    try:
+        ruta = Path(resolver_ruta(ARCHIVO_ESTADO_REL))
+        if not ruta.is_file():
+            return ""
+        return ruta.read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+
+
+def _marcar_dia_programado(dia=None) -> None:
+    """Persiste el dia ISO en que ya se programo la tanda. Nunca lanza."""
+    try:
+        dia = dia or date.today()
+        ruta = Path(resolver_ruta(ARCHIVO_ESTADO_REL))
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(dia.isoformat(), encoding="utf-8")
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"Calentamiento: no se pudo guardar el dia programado: {e}")
 
 
 def _usuarios_con_registro_reciente(db, gap_horas) -> set:
@@ -516,6 +567,15 @@ def ejecutar_tanda_si_toca() -> dict:
             resultado["motivo"] = "desactivado"
             return resultado
 
+        hoy = date.today()
+        if cfg.get("dias_alternos", True) and not es_dia_activo(hoy):
+            resultado["motivo"] = "dia_inactivo"
+            return resultado
+
+        if cfg.get("una_por_dia", True) and _leer_ultimo_dia() == hoy.isoformat():
+            resultado["motivo"] = "ya_programado_hoy"
+            return resultado
+
         if campana_activa():
             logger.debug(
                 "Calentamiento: pausado (hay una campana de activacion en curso)"
@@ -543,9 +603,15 @@ def ejecutar_tanda_si_toca() -> dict:
                     # Pequena pausa entre publicaciones de la misma tanda.
                     time.sleep(random.uniform(3.0, 10.0))
         finally:
-            # Pase lo que pase, la proxima tanda es una ventana nueva (no
-            # reintenta cada 60s si no habia cuentas elegibles o fallo algo).
-            _programar_proxima_tanda(cfg)
+            # Pase lo que pase, se cierra la jornada de hoy (una por dia) o se
+            # reprograma la ventana clasica si se desactivo `una_por_dia`.
+            if cfg.get("una_por_dia", True):
+                _marcar_dia_programado(hoy)
+                _proxima_tanda = None
+            else:
+                # La proxima tanda es una ventana nueva (no reintenta cada 60s
+                # si no habia cuentas elegibles o fallo algo).
+                _programar_proxima_tanda(cfg)
 
         resultado["motivo"] = "ok" if resultado["programadas"] else "sin_cuentas"
         if resultado["programadas"]:

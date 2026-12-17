@@ -8,9 +8,12 @@ ajustes permitidos y enviar los eventos de inicio/fin.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
+import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
@@ -18,7 +21,7 @@ from loguru import logger
 
 from mwx_app import store
 from mwx_app.api_client import MWXClient
-from mwx_app.config import dir_datos, normalizar_url_api
+from mwx_app.config import dir_datos, machine_id, normalizar_url_api, ruta_datos
 
 ejecutar_campana_local = None
 
@@ -96,6 +99,88 @@ def _booleano(valor: Any, defecto: bool = True) -> bool:
             return False
         return bool(defecto)
     return bool(valor)
+
+
+_ROLES_REPARTO = ("hashtags", "cita", "rt", "comentario", "like")
+_ALIAS_REPARTO = {
+    "hashtags": "hashtags",
+    "hashtag": "hashtags",
+    "post": "hashtags",
+    "posts": "hashtags",
+    "posteo": "hashtags",
+    "cita": "cita",
+    "citas": "cita",
+    "quote": "cita",
+    "rt": "rt",
+    "rts": "rt",
+    "retweet": "rt",
+    "retweets": "rt",
+    "comentario": "comentario",
+    "comentarios": "comentario",
+    "reply": "comentario",
+    "like": "like",
+    "likes": "like",
+}
+
+
+def _normalizar_reparto_modo(valor: Any) -> str:
+    """'porcentaje' o 'numero' (default 'numero')."""
+    texto = str(valor or "").strip().lower()
+    if "porcent" in texto or "%" in texto or "percent" in texto:
+        return "porcentaje"
+    return "numero"
+
+
+def _normalizar_conteo_reparto(valor: Any) -> dict:
+    """Dict {rol: entero>0} desde dict o JSON (descarta roles invalidos)."""
+    datos = valor
+    if isinstance(datos, str):
+        try:
+            datos = json.loads(datos)
+        except Exception:
+            datos = {}
+    if not isinstance(datos, dict):
+        return {}
+    salida: dict = {}
+    for clave, cantidad in datos.items():
+        rol = _ALIAS_REPARTO.get(str(clave or "").strip().lower())
+        if not rol:
+            continue
+        try:
+            numero = int(cantidad)
+        except (TypeError, ValueError):
+            continue
+        if numero > 0:
+            salida[rol] = min(100, numero)
+    return {rol: salida[rol] for rol in _ROLES_REPARTO if rol in salida}
+
+
+def _repartir_porcentajes(conteo: dict, total: int) -> dict:
+    """Reparte `total` acciones segun pesos/porcentajes (resto mayor)."""
+    try:
+        total = max(0, int(total))
+    except (TypeError, ValueError):
+        total = 0
+    pesos = []
+    for rol, valor in (conteo or {}).items():
+        try:
+            peso = float(valor)
+        except (TypeError, ValueError):
+            peso = 0.0
+        if peso > 0:
+            pesos.append((rol, peso))
+    suma = sum(peso for _, peso in pesos)
+    if total <= 0 or suma <= 0:
+        return {}
+    crudos = [(rol, total * peso / suma) for rol, peso in pesos]
+    base = {rol: int(valor) for rol, valor in crudos}
+    restante = total - sum(base.values())
+    orden = sorted(
+        crudos, key=lambda par: (par[1] - int(par[1])), reverse=True
+    )
+    for indice in range(max(0, restante)):
+        base[orden[indice % len(orden)][0]] += 1
+    return {rol: n for rol, n in base.items() if n > 0}
 
 
 def _entero_resumen(resumen: dict, clave: str) -> Optional[int]:
@@ -219,6 +304,322 @@ def _evento_async(
         daemon=True,
     )
     hilo.start()
+
+
+_ARCHIVO_REPORTES_PENDIENTES = "mwx_reportes_pendientes.json"
+_REPORTES_LOCK = threading.Lock()
+_REPORTES_ENVIO_LOCK = threading.Lock()
+_MAX_REPORTES_PENDIENTES = 50
+
+
+def _ruta_reportes_pendientes():
+    return ruta_datos(_ARCHIVO_REPORTES_PENDIENTES)
+
+
+def _leer_reportes_pendientes() -> list:
+    try:
+        datos = json.loads(
+            Path(_ruta_reportes_pendientes()).read_text(encoding="utf-8")
+        )
+        return [item for item in datos if isinstance(item, dict)] if isinstance(datos, list) else []
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _guardar_reportes_pendientes(pendientes: list) -> bool:
+    ruta = Path(_ruta_reportes_pendientes())
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        temporal = ruta.with_name(ruta.name + ".tmp")
+        temporal.write_text(
+            json.dumps(pendientes[-_MAX_REPORTES_PENDIENTES:], ensure_ascii=False),
+            encoding="utf-8",
+        )
+        os.replace(temporal, ruta)
+        return True
+    except OSError:
+        return False
+
+
+def _mismo_campana(item: dict, campana_id: str) -> bool:
+    return str((item or {}).get("campana_id") or "") == str(campana_id or "")
+
+
+def _enviar_reportes_pendientes(cliente: Any, token: str) -> None:
+    """Envía los reportes locales pendientes (best-effort, uno por vuelta)."""
+    if cliente is None or not token:
+        return
+    if not _REPORTES_ENVIO_LOCK.acquire(blocking=False):
+        return
+    try:
+        while True:
+            with _REPORTES_LOCK:
+                pendientes = _leer_reportes_pendientes()
+                if not pendientes:
+                    return
+                item = pendientes[0]
+                _guardar_reportes_pendientes(pendientes[1:])
+            try:
+                resultado = cliente.registrar_campana(token, item)
+            except Exception:
+                resultado = {"ok": False}
+            if isinstance(resultado, dict) and resultado.get("ok"):
+                continue
+            with _REPORTES_LOCK:
+                actuales = _leer_reportes_pendientes()
+                if not any(
+                    _mismo_campana(actual, item.get("campana_id"))
+                    for actual in actuales
+                ):
+                    actuales.append(item)
+                    _guardar_reportes_pendientes(actuales)
+            return
+    finally:
+        _REPORTES_ENVIO_LOCK.release()
+
+
+def flush_reportes_pendientes(cliente: Any, token: str) -> None:
+    """Lanza el envío de reportes pendientes sin bloquear la interfaz."""
+    if cliente is None or not str(token or "").strip():
+        return
+    threading.Thread(
+        target=_enviar_reportes_pendientes,
+        args=(cliente, token),
+        daemon=True,
+    ).start()
+
+
+def _encolar_reporte_campana(
+    cliente: Any, token: str, payload: dict
+) -> None:
+    """Guarda el reporte ANTES de enviarlo; si falla, queda para el próximo."""
+    if (
+        not isinstance(payload, dict)
+        or cliente is None
+        or not str(token or "").strip()
+        or not callable(getattr(cliente, "registrar_campana", None))
+    ):
+        return
+    campana_id = str(payload.get("campana_id") or "")
+    with _REPORTES_LOCK:
+        pendientes = [
+            item
+            for item in _leer_reportes_pendientes()
+            if not _mismo_campana(item, campana_id)
+        ]
+        pendientes.append(payload)
+        _guardar_reportes_pendientes(pendientes)
+    flush_reportes_pendientes(cliente, token)
+
+
+def _payload_reporte_campana(
+    campana_id: str,
+    resumen: dict,
+    inicio: datetime,
+    fin: datetime,
+) -> dict:
+    acciones = []
+    eventos = resumen.get("eventos_reporte") or resumen.get("eventos") or []
+    for indice, evento in enumerate(eventos):
+        if not isinstance(evento, dict) or not bool(evento.get("ok")):
+            continue
+        acciones.append(
+            {
+                "cuenta": str(evento.get("usuario") or "")[:100],
+                "rol": str(evento.get("rol") or "")[:40],
+                "ok": True,
+                "url": str(evento.get("url") or "")[:4000],
+                "detalle": str(evento.get("detalle") or "")[:500],
+                "hora": str(evento.get("hora") or "")[:60],
+                "indice": int(indice),
+            }
+        )
+    claves = (
+        "exitosas",
+        "fallidas",
+        "omitidas",
+        "planificadas",
+        "hechas",
+        "total_esperado",
+        "cancelada",
+        "navegadores",
+        "navegadores_usados",
+        "cuentas_seleccionadas",
+        "por_rol",
+        "segundos",
+        "motivo",
+    )
+    resumen_limpio = {}
+    for clave in claves:
+        if clave not in resumen:
+            continue
+        valor = resumen.get(clave)
+        try:
+            json.dumps(valor)
+        except (TypeError, ValueError):
+            continue
+        resumen_limpio[clave] = valor
+    return {
+        "campana_id": campana_id,
+        "machine_id": machine_id(),
+        "inicio": inicio.isoformat(timespec="seconds"),
+        "fin": fin.isoformat(timespec="seconds"),
+        "resumen": resumen_limpio,
+        "acciones": acciones,
+    }
+
+
+_ARCHIVO_BACKFILL = "mwx_backfill_reportes.json"
+
+
+def _backfill_hecho() -> bool:
+    try:
+        datos = json.loads(
+            Path(ruta_datos(_ARCHIVO_BACKFILL)).read_text(encoding="utf-8")
+        )
+        return bool(isinstance(datos, dict) and datos.get("done"))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _marcar_backfill() -> None:
+    try:
+        ruta = Path(ruta_datos(_ARCHIVO_BACKFILL))
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(
+            json.dumps(
+                {"done": True, "fecha": datetime.utcnow().isoformat()},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _es_exito(estado: str) -> bool:
+    return str(estado or "").strip().lower() in ("exito", "exitoso", "ok")
+
+
+def sincronizar_historial_local(
+    cliente: Any, token: str, dias: int = 7
+) -> dict:
+    """Sube al servidor las acciones locales recientes (una sola vez).
+
+    Sirve para recuperar campañas ejecutadas antes de esta versión. Lee
+    `registro_acciones` de la SQLite local, agrupa por huecos de 60 min y
+    encola un reporte por grupo. Se marca como hecho en
+    ``mwx_backfill_reportes.json``. Nunca lanza.
+    """
+    if (
+        cliente is None
+        or not str(token or "").strip()
+        or not callable(getattr(cliente, "registrar_campana", None))
+    ):
+        return {"ok": False, "motivo": "sin sesión"}
+    if _backfill_hecho():
+        return {"ok": True, "omitido": True, "campanas": 0}
+
+    try:
+        from core.database import get_db_session
+        from core.models import RegistroAccion
+
+        desde = datetime.utcnow() - timedelta(days=max(1, int(dias or 7)))
+        with get_db_session() as db:
+            filas = (
+                db.query(RegistroAccion)
+                .filter(RegistroAccion.fecha >= desde)
+                .order_by(RegistroAccion.fecha.asc(), RegistroAccion.id.asc())
+                .all()
+            )
+            registros = [
+                {
+                    "usuario": str(fila.usuario or ""),
+                    "tipo": str(fila.tipo or ""),
+                    "estado": str(fila.estado or ""),
+                    "url": str(fila.url_publicacion or ""),
+                    "detalle": str(fila.detalle or ""),
+                    "fecha": fila.fecha,
+                }
+                for fila in filas
+            ]
+    except Exception:
+        return {"ok": False, "motivo": "no se pudo leer el historial local"}
+
+    grupos: list = []
+    actual: list = []
+    previa = None
+    for registro in registros:
+        fecha = registro.get("fecha")
+        if (
+            previa is not None
+            and fecha is not None
+            and (fecha - previa).total_seconds() > 3600
+        ):
+            if actual:
+                grupos.append(actual)
+            actual = []
+        actual.append(registro)
+        if fecha is not None:
+            previa = fecha
+    if actual:
+        grupos.append(actual)
+
+    campanas = 0
+    for grupo in grupos:
+        exitos = [r for r in grupo if _es_exito(r.get("estado"))]
+        if not exitos:
+            continue
+        fechas = [r["fecha"] for r in grupo if r.get("fecha") is not None]
+        inicio = min(fechas) if fechas else datetime.utcnow()
+        fin = max(fechas) if fechas else datetime.utcnow()
+        firma = hashlib.sha1(
+            "|".join(
+                f"{r.get('usuario')}|{r.get('tipo')}|{r.get('url')}|"
+                f"{r.get('fecha')}"
+                for r in exitos
+            ).encode("utf-8", "ignore")
+        ).hexdigest()[:10]
+        campana_id = f"local-{int(inicio.timestamp())}-{firma}"
+        acciones = [
+            {
+                "cuenta": str(r.get("usuario") or "")[:100],
+                "rol": str(r.get("tipo") or "")[:40],
+                "ok": True,
+                "url": str(r.get("url") or "")[:4000],
+                "detalle": str(r.get("detalle") or "")[:500],
+                "hora": (
+                    r["fecha"].isoformat(timespec="seconds")
+                    if r.get("fecha")
+                    else ""
+                ),
+                "indice": indice,
+            }
+            for indice, r in enumerate(exitos)
+        ]
+        payload = {
+            "campana_id": campana_id,
+            "machine_id": machine_id(),
+            "inicio": inicio.isoformat(timespec="seconds"),
+            "fin": fin.isoformat(timespec="seconds"),
+            "resumen": {
+                "exitosas": len(exitos),
+                "fallidas": len(grupo) - len(exitos),
+                "omitidas": 0,
+                "planificadas": len(grupo),
+                "hechas": len(grupo),
+                "navegadores_usados": 1,
+                "origen": "historial_local",
+            },
+            "acciones": acciones,
+        }
+        _encolar_reporte_campana(cliente, token, payload)
+        campanas += 1
+
+    _marcar_backfill()
+    return {"ok": True, "campanas": campanas, "acciones": sum(
+        1 for g in grupos for r in g if _es_exito(r.get("estado"))
+    )}
 
 
 def _normalizar_tier_payload(valor: Any) -> str:
@@ -498,6 +899,30 @@ def config_efectiva(perfil: dict, ajustes: Optional[dict]) -> dict:
     if isinstance(urls, str):
         urls = [urls]
 
+    # Reparto de acciones por cuenta configurado por el coordinador.
+    reparto_modo = _normalizar_reparto_modo(campana.get("reparto_modo"))
+    conteo_crudo = _normalizar_conteo_reparto(campana.get("conteo_por_rol"))
+    conteo_efectivo: dict = {}
+    if reparto_modo == "porcentaje":
+        if conteo_crudo:
+            conteo_efectivo = _repartir_porcentajes(conteo_crudo, acciones)
+    elif conteo_crudo:
+        total_num = sum(conteo_crudo.values())
+        if total_num > 0:
+            if total_num > 49:
+                conteo_efectivo = _repartir_porcentajes(conteo_crudo, 49)
+            else:
+                conteo_efectivo = dict(conteo_crudo)
+            acciones = sum(conteo_efectivo.values())
+    imagenes_por_cuenta = _entero(
+        campana.get("imagenes_por_cuenta", -1), -1, -1, 49
+    )
+    probabilidad_imagen = _entero(
+        campana.get("probabilidad_imagen", 100), 100, 0, 100
+    )
+    if reparto_modo == "porcentaje":
+        imagenes_por_cuenta = -1
+
     return {
         "permitir_ajustes": permitir,
         "acciones_por_cuenta": acciones,
@@ -515,6 +940,10 @@ def config_efectiva(perfil: dict, ajustes: Optional[dict]) -> dict:
         "navegadores_panel": navegadores_panel,
         "sin_imagenes": sin_imagenes,
         "sin_imagenes_origen": sin_imagenes_origen,
+        "reparto_modo": reparto_modo,
+        "conteo_por_rol": conteo_efectivo,
+        "imagenes_por_cuenta": imagenes_por_cuenta,
+        "probabilidad_imagen": probabilidad_imagen,
     }
 
 
@@ -539,6 +968,7 @@ def ejecutar_campana(
     token = str(token or "").strip()
     api_url = normalizar_url_api(api_url)
     config = config_efectiva(perfil, ajustes)
+    inicio_dt = datetime.utcnow()
 
     if usuarios is None:
         usuarios = store.sincronizar_perfil(perfil)
@@ -548,6 +978,7 @@ def ejecutar_campana(
 
     if cliente is None:
         cliente = MWXClient(api_url) if api_url else None
+    flush_reportes_pendientes(cliente, token)
 
     imagenes = _descargar_imagenes(cliente, token, config["imagenes"]) if cliente else []
     if config["permitir_ajustes"]:
@@ -565,6 +996,19 @@ def ejecutar_campana(
         f"navegadores_origen={config['navegadores_origen']} "
         f"sin_imagenes={config['sin_imagenes']}"
     )
+    if config.get("conteo_por_rol"):
+        detalle_inicio += (
+            f" reparto={config['conteo_por_rol']}"
+            f" modo={config.get('reparto_modo')}"
+        )
+    if int(config.get("imagenes_por_cuenta", -1)) >= 0:
+        detalle_inicio += (
+            f" imagenes_por_cuenta={config['imagenes_por_cuenta']}"
+        )
+    elif int(config.get("probabilidad_imagen", 100)) != 100:
+        detalle_inicio += (
+            f" probabilidad_imagen={config['probabilidad_imagen']}"
+        )
     _evento_async(cliente, token, "campana_inicio", detalle_inicio)
 
     resumen: dict
@@ -578,7 +1022,7 @@ def ejecutar_campana(
             contexto=config["contexto"],
             narrativa=config["narrativa"],
             imagenes=imagenes,
-            probabilidad_imagen=100,
+            probabilidad_imagen=config.get("probabilidad_imagen", 100),
             acciones_por_cuenta=config["acciones_por_cuenta"],
             duracion_min=config["duracion_min"],
             limite_dia=config["limite_dia"],
@@ -588,6 +1032,12 @@ def ejecutar_campana(
             capturar_url=True,
             navegadores=config["navegadores"],
             sin_imagenes=config["sin_imagenes"],
+            conteo_por_rol=config.get("conteo_por_rol") or None,
+            imagenes_por_cuenta=(
+                int(config["imagenes_por_cuenta"])
+                if int(config.get("imagenes_por_cuenta", -1)) >= 0
+                else None
+            ),
         )
         if not isinstance(resumen, dict):
             resumen = {
@@ -622,4 +1072,12 @@ def ejecutar_campana(
         f"cancelada={bool(resumen.get('cancelada'))}"
     )
     _evento_async(cliente, token, "campana_fin", detalle_fin)
+    fin_dt = datetime.utcnow()
+    campana_id = uuid.uuid4().hex
+    resumen["campana_id"] = campana_id
+    _encolar_reporte_campana(
+        cliente,
+        token,
+        _payload_reporte_campana(campana_id, resumen, inicio_dt, fin_dt),
+    )
     return resumen

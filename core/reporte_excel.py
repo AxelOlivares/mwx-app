@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Reporte Excel para el CLIENTE: pedido de engagement + activaciones exitosas.
 
-El documento se presenta como un reporte de MW Group. No incluye costos,
+El documento se presenta como un reporte de MWX. No incluye costos,
 saldo, API keys, IDs de servicio, nombres de proveedores ni datos internos:
 solo las publicaciones, las cantidades contratadas y las acciones realizadas.
 Las horas se muestran en hora local de Ciudad de Mexico (UTC-6, sin horario de
@@ -476,7 +476,7 @@ def construir_excel_reporte(
         fin_dt = inicio_dt
 
     wb = Workbook()
-    wb.properties.creator = "MW Group"
+    wb.properties.creator = "MWX"
     wb.properties.title = "Reporte de acciones realizadas"
     wb.properties.subject = "Reporte de engagement y activaciones"
     wb.properties.description = "Documento para el cliente."
@@ -494,7 +494,7 @@ def construir_excel_reporte(
     ws.merge_cells("B1:H1")
     ws.merge_cells("B2:H2")
     ws.merge_cells("B3:H3")
-    ws["B1"].value = "MW GROUP"
+    ws["B1"].value = "MWX"
     ws["B2"].value = "Reporte de acciones realizadas"
     ws["B3"].value = "Documento para el cliente"
     for celda, fuente, color in (
@@ -612,7 +612,7 @@ def construir_excel_reporte(
     ws.row_dimensions[21].height = 18
 
     ws.merge_cells("B26:H26")
-    ws["B26"].value = "Reporte generado por MW Group"
+    ws["B26"].value = "Reporte generado por MWX"
     ws["B26"].font = Font(size=9, italic=True, color="94A3B8")
     ws["B26"].alignment = Alignment(horizontal="left")
 

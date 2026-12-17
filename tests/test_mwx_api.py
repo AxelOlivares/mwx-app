@@ -418,6 +418,10 @@ def run(check) -> None:
                     "permitir_ajustes",
                     "navegadores",
                     "sin_imagenes",
+                    "reparto_modo",
+                    "conteo_por_rol",
+                    "imagenes_por_cuenta",
+                    "probabilidad_imagen",
                 },
             )
             check(

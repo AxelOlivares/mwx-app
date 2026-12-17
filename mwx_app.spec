@@ -161,7 +161,7 @@ if sys.platform == "darwin":
         coll,
         name="MWX APP.app",
         icon=ICONO,
-        bundle_identifier="com.mwgroupp.mwxapp",
+        bundle_identifier="com.mwxapp.mwxapp",
         info_plist={
             "CFBundleName": "MWX APP",
             "CFBundleDisplayName": "MWX APP",

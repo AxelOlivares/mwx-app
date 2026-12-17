@@ -53,7 +53,7 @@ _VARS = (
 
 _DEFAULT = {
     "activo": True,
-    "intervalo_min": 60,
+    "intervalo_min": 360,
     "ventana_horas": 6,
     "resumen_diario": True,
     "resumen_diario_hora": 22,
@@ -224,7 +224,7 @@ def test_config_alertas(check):
     print("(a) config_alertas: defaults, invalidos y clamps")
     with _settings_tocados(
         alertas_activo=1,
-        alertas_intervalo_min=60,
+        alertas_intervalo_min=360,
         alertas_ventana_horas=6,
         alertas_resumen_diario=1,
         alertas_resumen_diario_hora=22,
@@ -261,8 +261,8 @@ def test_config_alertas(check):
     ):
         cfg = manager_mod.config_alertas()
         check(
-            "config_alertas: invalidos -> fallback del manager (activo, intervalo 180)",
-            (cfg["activo"], cfg["intervalo_min"]) == (True, 180),
+            "config_alertas: invalidos -> fallback del manager (activo, intervalo 360)",
+            (cfg["activo"], cfg["intervalo_min"]) == (True, 360),
             repr(cfg),
         )
         check(
@@ -299,9 +299,9 @@ def test_config_alertas(check):
 def test_settings_env(check):
     print("(b) core.config.Settings() lee los env ALERTAS_*")
     with _env():
-        nuevo = Settings()
+        nuevo = Settings(_env_file=None, openai_api_key="test")
         check(
-            "Settings: sin env usa defaults (1/60/6/1/22 y pausa Telegram)",
+            "Settings: sin env usa defaults (1/360/6/1/22 y pausa Telegram)",
             (
                 nuevo.alertas_activo,
                 nuevo.alertas_intervalo_min,
@@ -309,7 +309,7 @@ def test_settings_env(check):
                 nuevo.alertas_resumen_diario,
                 nuevo.alertas_resumen_diario_hora,
             )
-            == (1, 60, 6, 1, 22),
+            == (1, 360, 6, 1, 22),
             repr(
                 (
                     nuevo.alertas_activo,
@@ -334,7 +334,7 @@ def test_settings_env(check):
         ALERTAS_RESUMEN_DIARIO_HORA="7",
         ALERTAS_ENVIAR_TELEGRAM="1",
     ):
-        nuevo = Settings()
+        nuevo = Settings(_env_file=None, openai_api_key="test")
         check(
             "Settings: ALERTAS_* en MAYUSCULAS se leen",
             (
@@ -391,8 +391,8 @@ def test_gate_con_alertas(check):
         job = next(j for j in sched.jobs if j["id"] == "alertas_periodicas")
         intervalo = getattr(job.get("trigger"), "interval", None)
         check(
-            "gate: el job periodico corre cada ALERTAS_INTERVALO_MIN (60 min)",
-            intervalo is not None and intervalo.total_seconds() == 60 * 60,
+            "gate: el job periodico corre cada ALERTAS_INTERVALO_MIN (360 min)",
+            intervalo is not None and intervalo.total_seconds() == 360 * 60,
             repr(intervalo),
         )
         check(
@@ -567,7 +567,13 @@ def test_wrappers(check):
 def test_apscheduler_real(check):
     print("(e) APScheduler real: jobs registrados sin arrancar hilos")
 
-    with mock.patch.object(
+    with _settings_tocados(
+        alertas_activo=1,
+        alertas_intervalo_min=360,
+        alertas_ventana_horas=6,
+        alertas_resumen_diario=1,
+        alertas_resumen_diario_hora=22,
+    ), mock.patch.object(
         manager_mod, "BackgroundScheduler", _APSchedulerRealSinArranque
     ):
         obj = manager_mod.SchedulerManager(con_calentamiento=False, con_alertas=True)
@@ -580,9 +586,9 @@ def test_apscheduler_real(check):
         )
         periodico = jobs.get("alertas_periodicas")
         check(
-            "apscheduler real: trigger IntervalTrigger cada 60 min",
+            "apscheduler real: trigger IntervalTrigger cada 360 min",
             isinstance(getattr(periodico, "trigger", None), IntervalTrigger)
-            and periodico.trigger.interval.total_seconds() == 60 * 60,
+            and periodico.trigger.interval.total_seconds() == 360 * 60,
             repr(getattr(periodico, "trigger", None)),
         )
         resumen = jobs.get("alertas_resumen_diario")

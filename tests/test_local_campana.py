@@ -1976,17 +1976,18 @@ def run(check):
     check(
         "firma: kwargs de proxy/captcha/navegadores AL FINAL y con defaults "
         "historicos",
-        list(firma_proxy)[-7:]
+        list(firma_proxy)[-8:]
         == [
             "usar_proxy", "proxies_pais", "sin_imagenes",
             "esperar_captcha_seg", "navegadores", "secciones",
-            "conteo_por_rol",
+            "conteo_por_rol", "imagenes_por_cuenta",
         ]
         and firma_proxy["usar_proxy"].default is False
         and firma_proxy["proxies_pais"].default == "mexico"
         and firma_proxy["sin_imagenes"].default is None
         and firma_proxy["esperar_captcha_seg"].default == 0
-        and firma_proxy["navegadores"].default == 1,
+        and firma_proxy["navegadores"].default == 1
+        and firma_proxy["imagenes_por_cuenta"].default is None,
         str(list(firma_proxy)[-5:]),
     )
 

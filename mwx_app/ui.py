@@ -28,9 +28,9 @@ from mwx_app.api_client import (
 )
 
 ANCHO = 900
-ALTO = 700
+ALTO = 780
 MIN_ANCHO = 820
-MIN_ALTO = 650
+MIN_ALTO = 700
 
 # Cada cuánto se vuelve a pedir `/v1/perfil` mientras se ve "Tu campaña".
 # El botón "Actualizar" fuerza el mismo refresco al instante.
@@ -209,6 +209,10 @@ class MWXApp:
         self._ventana_ajustes = None
         self._links: list = []
         self._icono = None
+        self._password_visible = False
+        self._refrescando_servidor = False
+        self._boton_ver_password = None
+        self._boton_refrescar = None
 
         self._cola: queue.Queue = queue.Queue()
         self.contenedor = tk.Frame(root, bg=theme.FONDO)
@@ -237,9 +241,10 @@ class MWXApp:
         self.root.update_idletasks()
         ancho_pantalla = self.root.winfo_screenwidth()
         alto_pantalla = self.root.winfo_screenheight()
+        alto = min(ALTO, max(MIN_ALTO, alto_pantalla - 80))
         x = max(0, (ancho_pantalla - ANCHO) // 2)
-        y = max(0, (alto_pantalla - ALTO) // 2)
-        self.root.geometry(f"{ANCHO}x{ALTO}+{x}+{y}")
+        y = max(0, (alto_pantalla - alto) // 2)
+        self.root.geometry(f"{ANCHO}x{alto}+{x}+{y}")
         self._barra_titulo_oscura()
 
     def _barra_titulo_oscura(self) -> None:
@@ -363,6 +368,45 @@ class MWXApp:
             if self.pantalla_actual == "login":
                 self._habilitar_login()
                 self._mensaje_login(str(carga or mensaje_amigable(None)))
+        elif tipo == "servidor_refrescado":
+            self._refrescando_servidor = False
+            boton = getattr(self, "_boton_refrescar", None)
+            if boton is not None:
+                try:
+                    boton.configure(state="normal", text="Actualizar servidor")
+                except tk.TclError:
+                    pass
+            if self.pantalla_actual != "login":
+                return
+            datos_carga = carga if isinstance(carga, dict) else {}
+            if not datos_carga.get("ok"):
+                self._mensaje_login(
+                    str(
+                        datos_carga.get("error")
+                        or "No se pudo conectar con el servidor."
+                    )
+                )
+                return
+            api = str(datos_carga.get("api") or "").strip()
+            if api:
+                self.api_url = api
+                self.cliente = MWXClient(api)
+            datos_version = datos_carga.get("datos")
+            if (
+                isinstance(datos_version, dict)
+                and datos_version.get("ok")
+                and datos_version.get("requerida")
+            ):
+                seguir = self._dialogo_actualizacion(datos_version)
+                if not seguir:
+                    return
+            version = ""
+            if isinstance(datos_version, dict):
+                version = str(datos_version.get("version") or "").strip()
+            version = version or updater.version_actual()
+            self._mensaje_login(
+                f"Servidor actualizado · versión {version}", error=False
+            )
         elif tipo == "campana_evento":
             if self.pantalla_actual == "en_curso":
                 self._aplicar_evento(carga)
@@ -452,6 +496,8 @@ class MWXApp:
         except Exception:
             pass
         config.guardar_sesion(self.token, self.usuario, self.nombre)
+        runner.sincronizar_historial_local(self.cliente, self.token)
+        runner.flush_reportes_pendientes(self.cliente, self.token)
         if reconexion:
             self._mensaje_login("")
         self.mostrar_campana()
@@ -481,20 +527,24 @@ class MWXApp:
         self._limpiar()
         self.pantalla_actual = "login"
         self._login_en_curso = False
+        self._password_visible = False
+        self._refrescando_servidor = False
+        self._boton_ver_password = None
+        self._boton_refrescar = None
 
         centro = tk.Frame(self.contenedor, bg=theme.FONDO)
         centro.place(relx=0.5, rely=0.5, anchor="center")
 
-        tarjeta = theme.tarjeta(centro, padx=34, pady=28)
+        tarjeta = theme.tarjeta(centro, padx=32, pady=18)
         tarjeta.pack()
 
-        self._crear_logo(tarjeta).pack(pady=(0, 10))
+        self._crear_logo(tarjeta).pack(pady=(0, 4))
         tk.Label(
             tarjeta,
             text="MWX APP",
             bg=theme.SUPERFICIE,
             fg=theme.TEXTO,
-            font=(self.familia, 26, "bold"),
+            font=(self.familia, 24, "bold"),
         ).pack()
         tk.Label(
             tarjeta,
@@ -502,7 +552,7 @@ class MWXApp:
             bg=theme.SUPERFICIE,
             fg=theme.TEXTO_SEC,
             font=(self.familia, 11),
-        ).pack(pady=(2, 18))
+        ).pack(pady=(2, 10))
 
         formulario = tk.Frame(tarjeta, bg=theme.SUPERFICIE)
         formulario.pack()
@@ -514,27 +564,43 @@ class MWXApp:
         self._entrada_usuario = theme.entrada(
             formulario, self._var_usuario, familia=self.familia, ancho=36
         )
-        self._entrada_usuario.pack(ipady=6, pady=(0, 12))
+        self._entrada_usuario.pack(ipady=6, pady=(0, 8))
 
         theme.etiqueta_campo(
             formulario, "Contraseña", fondo=theme.SUPERFICIE
         ).pack(fill="x", pady=(0, 4))
         self._var_password = tk.StringVar()
+        fila_password = tk.Frame(formulario, bg=theme.SUPERFICIE)
+        fila_password.pack(fill="x", pady=(0, 8))
         self._entrada_password = theme.entrada(
-            formulario,
+            fila_password,
             self._var_password,
             familia=self.familia,
-            ancho=36,
+            ancho=28,
             oculto=True,
         )
-        self._entrada_password.pack(ipady=6, pady=(0, 10))
+        self._entrada_password.pack(
+            side="left", fill="x", expand=True, ipady=6
+        )
+        self._boton_ver_password = theme.boton_secundario(
+            fila_password,
+            "Ver",
+            self._alternar_password,
+            familia=self.familia,
+            tamano=9,
+            padx=9,
+            pady=7,
+        )
+        self._boton_ver_password.pack(side="right", padx=(8, 0))
 
         self._entrada_usuario.bind("<Return>", lambda _e: self._hacer_login())
         self._entrada_password.bind("<Return>", lambda _e: self._hacer_login())
 
         self._var_recordar = tk.BooleanVar(value=True)
+        fila_opciones = tk.Frame(formulario, bg=theme.SUPERFICIE)
+        fila_opciones.pack(fill="x", pady=(0, 8))
         tk.Checkbutton(
-            formulario,
+            fila_opciones,
             text="Recordar mi usuario",
             variable=self._var_recordar,
             bg=theme.SUPERFICIE,
@@ -546,7 +612,28 @@ class MWXApp:
             highlightbackground=theme.SUPERFICIE,
             highlightcolor=theme.FOCO,
             font=(self.familia, 9),
-        ).pack(anchor="w", pady=(0, 8))
+        ).pack(side="left")
+        botones_opciones = tk.Frame(fila_opciones, bg=theme.SUPERFICIE)
+        botones_opciones.pack(side="right")
+        self._boton_refrescar = theme.boton_secundario(
+            botones_opciones,
+            "Actualizar servidor",
+            self._refrescar_servidor,
+            familia=self.familia,
+            tamano=9,
+            padx=8,
+            pady=5,
+        )
+        self._boton_refrescar.pack(side="right")
+        theme.boton_secundario(
+            botones_opciones,
+            "Servidor",
+            self._abrir_config_servidor,
+            familia=self.familia,
+            tamano=9,
+            padx=8,
+            pady=5,
+        ).pack(side="right", padx=(0, 6))
 
         self._lbl_error = tk.Label(
             formulario,
@@ -558,7 +645,7 @@ class MWXApp:
             justify="left",
             anchor="w",
         )
-        self._lbl_error.pack(fill="x", pady=(0, 8))
+        self._lbl_error.pack(fill="x", pady=(0, 6))
         if mensaje:
             self._mensaje_login(mensaje)
 
@@ -568,7 +655,7 @@ class MWXApp:
             self._hacer_login,
             familia=self.familia,
             tamano=11,
-            pady=11,
+            pady=10,
         )
         self._boton_login.pack(fill="x")
 
@@ -582,27 +669,81 @@ class MWXApp:
                 anchor="w",
             ).pack(fill="x", pady=(10, 0))
 
-        theme.separador(tarjeta).pack(fill="x", pady=(18, 10))
-        pie = tk.Frame(tarjeta, bg=theme.SUPERFICIE)
-        pie.pack(fill="x")
-        tk.Label(
-            pie,
-            text=f"MWX APP {__version__}",
-            bg=theme.SUPERFICIE,
-            fg=theme.TEXTO_SEC,
-            font=(self.familia, 9),
-        ).pack(side="left")
-        theme.boton_secundario(
-            pie,
-            "Configurar servidor",
-            self._abrir_config_servidor,
-            familia=self.familia,
-            tamano=10,
-            padx=10,
-            pady=8,
-        ).pack(side="right")
-
         self._entrada_usuario.focus_set()
+
+    def _alternar_password(self) -> None:
+        """Muestra u oculta la contraseña sin salir del login."""
+        self._password_visible = not bool(self._password_visible)
+        try:
+            self._entrada_password.configure(
+                show="" if self._password_visible else "\u2022"
+            )
+        except tk.TclError:
+            return
+        boton = getattr(self, "_boton_ver_password", None)
+        if boton is not None:
+            try:
+                boton.configure(
+                    text="Ocultar" if self._password_visible else "Ver"
+                )
+            except tk.TclError:
+                pass
+
+    def _refrescar_servidor(self) -> None:
+        """Relee la URL del servidor y consulta salud/versión en segundo plano."""
+        if self._refrescando_servidor or self._login_en_curso:
+            return
+        self._refrescando_servidor = True
+        boton = getattr(self, "_boton_refrescar", None)
+        if boton is not None:
+            try:
+                boton.configure(state="disabled", text="Actualizando...")
+            except tk.TclError:
+                pass
+        self._mensaje_login("Revisando el servidor...", error=False)
+        self._hilo(self._worker_refrescar_servidor)
+
+    def _worker_refrescar_servidor(self) -> None:
+        """Ping al servidor y consulta de versión; nunca lanza."""
+        try:
+            api = config.api_url()
+            if not api:
+                self._cola.put(
+                    (
+                        "servidor_refrescado",
+                        {
+                            "ok": False,
+                            "error": (
+                                "Falta configurar el servidor. Pídele la "
+                                "dirección a tu administrador."
+                            ),
+                        },
+                    )
+                )
+                return
+            datos = updater.consultar(
+                api, updater.version_actual(), timeout=8
+            )
+            self._cola.put(
+                (
+                    "servidor_refrescado",
+                    {"ok": True, "api": api, "datos": datos},
+                )
+            )
+        except Exception as error:
+            self._registrar_error(error)
+            self._cola.put(
+                (
+                    "servidor_refrescado",
+                    {
+                        "ok": False,
+                        "error": (
+                            "No se pudo conectar con el servidor. Revisa tu "
+                            "internet e inténtalo de nuevo."
+                        ),
+                    },
+                )
+            )
 
     def _crear_logo(self, padre: tk.Misc) -> tk.Canvas:
         canvas = tk.Canvas(
@@ -1468,6 +1609,24 @@ class MWXApp:
         )
         if imagenes:
             texto += f" · {imagenes} imagen(es)"
+        conteo = campana.get("conteo_por_rol") or {}
+        if conteo:
+            etiquetas = {
+                "hashtags": "posts",
+                "cita": "citas",
+                "rt": "RT",
+                "comentario": "comentarios",
+                "like": "likes",
+            }
+            texto += " · reparto: " + " · ".join(
+                f"{cantidad} {etiquetas.get(rol, rol)}"
+                for rol, cantidad in conteo.items()
+                if cantidad
+            )
+        if int(campana.get("imagenes_por_cuenta", -1)) >= 0:
+            texto += f" · {campana['imagenes_por_cuenta']} post(s) con imagen"
+        elif conteo and int(campana.get("probabilidad_imagen", 100)) != 100:
+            texto += f" · {campana['probabilidad_imagen']}% posts con imagen"
         if campana.get("navegadores", 1) > 1:
             texto += f" · {campana['navegadores']} navegadores"
         texto += (
