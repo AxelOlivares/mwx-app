@@ -12,6 +12,7 @@ from core.perfiles import (
     colocar_hashtag_en_medio,
     elegir_hashtag,
     etiqueta_perfil,
+    normalizar_hashtags as _normalizar_hashtags_base,
     normalizar_perfil,
     tiene_hashtag,
 )
@@ -5118,33 +5119,9 @@ def _normalizar_hashtags_pedidos(hashtags) -> list[str]:
     mayusculas/minusculas (conserva la grafia de la primera aparicion).
     """
     try:
-        if not hashtags:
-            return []
-        if isinstance(hashtags, (list, tuple, set)):
-            crudos = []
-            for item in hashtags:
-                crudos.extend(re.split(r"[,\s]+", str(item or "")))
-        else:
-            crudos = re.split(r"[,\s]+", str(hashtags))
+        return _normalizar_hashtags_base(hashtags)
     except Exception:
         return []
-
-    resultado: list[str] = []
-    vistos: set = set()
-    for crudo in crudos:
-        limpio = str(crudo or "").strip().lstrip("#").strip()
-        if not limpio:
-            continue
-        partes = re.findall(r"[A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ_]+", limpio)
-        if not partes:
-            continue
-        tag = "#" + "".join(partes)
-        clave = tag.lower()
-        if clave in vistos:
-            continue
-        vistos.add(clave)
-        resultado.append(tag)
-    return resultado
 
 
 def _subconjunto_hashtags_pedidos(tags, rng=None) -> list[str]:

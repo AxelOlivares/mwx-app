@@ -394,29 +394,12 @@ def _normalizar_hashtags(texto) -> list:
 
     Acepta saltos de linea, comas, punto y coma y espacios. Ignora vacios,
     '#' sueltos y tokens sin letras/digitos. Nunca lanza."""
-    if texto is None:
+    try:
+        from core.perfiles import normalizar_hashtags
+
+        return normalizar_hashtags(texto)
+    except Exception:
         return []
-    if isinstance(texto, (list, tuple, set)):
-        piezas = []
-        for elemento in texto:
-            piezas.extend(str(elemento or "").replace(",", " ").split())
-    else:
-        piezas = str(texto).replace(",", " ").replace(";", " ").split()
-    tags: list = []
-    vistos: set = set()
-    for pieza in piezas:
-        token = str(pieza or "").strip()
-        if not token:
-            continue
-        token = "#" + token.lstrip("#").strip()
-        if len(token) <= 1:
-            continue
-        clave = token.lower()
-        if clave in vistos:
-            continue
-        vistos.add(clave)
-        tags.append(token)
-    return tags
 
 
 def _hashtags_detectados(*textos) -> list:
@@ -428,8 +411,11 @@ def _hashtags_detectados(*textos) -> list:
     encontrados = []
     for texto in textos:
         try:
+            sin_urls = re.sub(
+                r"https?://[^\s<>\"'`]+", " ", str(texto or ""), flags=re.IGNORECASE
+            )
             encontrados.extend(
-                re.findall(r"#[0-9A-Za-z_ÁÉÍÓÚÜÑáéíóúüñ]+", str(texto or ""))
+                re.findall(r"#[0-9A-Za-z_ÁÉÍÓÚÜÑáéíóúüñ]+", sin_urls)
             )
         except Exception:
             continue

@@ -23,6 +23,7 @@ externas (solo stdlib) para evitar imports circulares.
 import random
 import re
 import unicodedata
+from urllib.parse import unquote
 
 # Codigo canonico -> etiqueta legible.
 PERFILES_PERSONALIDAD = {
@@ -134,6 +135,78 @@ HASHTAGS_SUGERIDOS = (
     "#Comunidad", "#Barrio", "#Tradicion", "#Cultura", "#Actualidad",
     "#BuenosDias", "#Informacion", "#Opinion", "#Conversacion", "#Organizacion",
 )
+
+
+_RE_URL_HASHTAG = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
+_RE_TOKEN_HASHTAG = re.compile(r"#[0-9A-Za-z_ÁÉÍÓÚÜÑáéíóúüñ]+", re.UNICODE)
+_RE_PALABRA_HASHTAG = re.compile(r"^[0-9A-Za-z_ÁÉÍÓÚÜÑáéíóúüñ]+$", re.UNICODE)
+
+
+def _piezas_hashtags(texto: str) -> list[str]:
+    """Extrae piezas de hashtag limpias de un texto (ignora URLs raras)."""
+    piezas: list[str] = []
+    resto = str(texto or "")
+    for url in _RE_URL_HASHTAG.findall(resto):
+        try:
+            piezas.extend(_RE_TOKEN_HASHTAG.findall(unquote(url)))
+        except Exception:
+            pass
+    resto = _RE_URL_HASHTAG.sub(" ", resto)
+    for token in re.split(r"[\s,;]+", resto.strip()):
+        token = token.strip().strip(".,;:!?()[]{}\"'`")
+        if not token:
+            continue
+        if "#" in token:
+            piezas.extend(_RE_TOKEN_HASHTAG.findall(token))
+            continue
+        if _RE_PALABRA_HASHTAG.match(token):
+            piezas.append("#" + token)
+    return piezas
+
+
+def normalizar_hashtags(valor, maximo: int = 0) -> list[str]:
+    """Normaliza hashtags de texto/lista sin pegar URL ni tokens raros.
+
+    - Acepta texto (comas, punto y coma, espacios, saltos de linea) o lista.
+    - Conserva la grafia original; garantiza '#' y deduplica sin distinguir
+      mayusculas/minusculas.
+    - En URLs extrae solo hashtags reales (incluye ``%23`` decodificado) y
+      NUNCA convierte el dominio/ruta en hashtag.
+    - Tokens con varios '#' (p. ej. ``#a#b``) se separan en hashtags distintos
+      en vez de concatenarse.
+    - ``maximo > 0`` limita la cantidad devuelta. Nunca lanza.
+    """
+    try:
+        if valor is None:
+            return []
+        if isinstance(valor, (list, tuple, set)):
+            crudos = [str(item or "") for item in valor]
+        else:
+            crudos = [str(valor)]
+        piezas: list[str] = []
+        for crudo in crudos:
+            piezas.extend(_piezas_hashtags(crudo))
+    except Exception:
+        return []
+    resultado: list[str] = []
+    vistos: set[str] = set()
+    tope = 0
+    try:
+        tope = max(0, int(maximo or 0))
+    except (TypeError, ValueError):
+        tope = 0
+    for pieza in piezas:
+        tag = str(pieza or "").strip()
+        if not tag.startswith("#") or len(tag) <= 1:
+            continue
+        clave = tag.lower()
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        resultado.append(tag)
+        if tope and len(resultado) >= tope:
+            break
+    return resultado
 
 
 def _normalizar_hashtag(valor) -> str:

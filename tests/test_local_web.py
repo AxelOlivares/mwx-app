@@ -715,6 +715,19 @@ def run(check):
         and local._hashtags_detectados("sin tag", "texto #Otro") == ["#Otro"]
         and local._hashtags_detectados("", "") == [],
     )
+    check(
+        "local hashtags: URL de Telegram no genera hashtag concatenado",
+        local._normalizar_hashtags(
+            "https://t.me/s/tgsearch_hashtag?q=%23NavidadEnDurango"
+        )
+        == ["#NavidadEnDurango"]
+        and local._normalizar_hashtags("tgsearch_hashtag#NavidadEnDurango")
+        == ["#NavidadEnDurango"]
+        and local._hashtags_detectados(
+            "Link https://t.me/s/tgsearch_hashtag#Oculto y #Real", ""
+        )
+        == ["#Real"],
+    )
     filas = local._filas_por_cuenta(
         {
             "por_cuenta": {

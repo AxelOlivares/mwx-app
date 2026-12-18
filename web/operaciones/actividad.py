@@ -71,29 +71,12 @@ def _normalizar_hashtags(texto) -> list:
     duplicados case-insensitive ("#Mexico" y "#mexico" cuentan como uno).
     Ignora vacios, "#" suelos y tokens sin letras. Nunca lanza.
     """
-    if texto is None:
+    try:
+        from core.perfiles import normalizar_hashtags
+
+        return normalizar_hashtags(texto)
+    except Exception:
         return []
-    if isinstance(texto, (list, tuple, set)):
-        piezas = []
-        for elemento in texto:
-            piezas.extend(_SEPARADORES_HASHTAGS.split(str(elemento or "")))
-    else:
-        piezas = _SEPARADORES_HASHTAGS.split(str(texto))
-    tags: list = []
-    vistos: set = set()
-    for pieza in piezas:
-        token = str(pieza or "").strip()
-        if not token:
-            continue
-        token = "#" + token.lstrip("#").strip()
-        if len(token) <= 1:
-            continue
-        clave = token.lower()
-        if clave in vistos:
-            continue
-        vistos.add(clave)
-        tags.append(token)
-    return tags
 
 
 def _entero(valor, default: int = 0) -> int:

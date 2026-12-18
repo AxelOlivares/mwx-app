@@ -304,23 +304,12 @@ def _normalizar_hashtags_texto(hashtags) -> str:
 
 def _lista_hashtags(hashtags) -> list:
     """Hashtags normalizados ("#Tag") sin duplicados. Nunca lanza."""
-    texto = _normalizar_hashtags_texto(hashtags)
-    if not texto:
+    try:
+        from core.perfiles import normalizar_hashtags
+
+        return normalizar_hashtags(hashtags)
+    except Exception:
         return []
-    crudos = [token for token in re.split(r"[\s,]+", texto) if token]
-    vistos, salida = set(), []
-    for token in crudos:
-        tag = token.strip()
-        if not tag:
-            continue
-        if not tag.startswith("#"):
-            tag = "#" + tag.lstrip("@")
-        clave = tag.lower()
-        if clave in vistos:
-            continue
-        vistos.add(clave)
-        salida.append(tag)
-    return salida
 
 
 def _normalizar_tier(valor) -> str:
@@ -971,7 +960,10 @@ def _hashtags_desde_texto(*textos) -> list:
     encontrados = []
     for texto in textos:
         try:
-            encontrados.extend(_RE_HASHTAG_TEXTO.findall(str(texto or "")))
+            sin_urls = re.sub(
+                r"https?://[^\s<>\"'`]+", " ", str(texto or ""), flags=re.IGNORECASE
+            )
+            encontrados.extend(_RE_HASHTAG_TEXTO.findall(sin_urls))
         except Exception:
             continue
     return _lista_hashtags(" ".join(encontrados))

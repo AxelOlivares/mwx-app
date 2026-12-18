@@ -18,6 +18,7 @@ import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from urllib.parse import unquote
 
 from mwx_app import theme
 from mwx_app.api_client import (
@@ -216,17 +217,36 @@ def _etiqueta_usuario(usuario: dict) -> str:
 
 
 def _normalizar_hashtags(valor) -> list:
-    if isinstance(valor, (list, tuple)):
-        piezas = [str(x) for x in valor]
-    else:
-        piezas = re.split(r"[\s,;]+", str(valor or "").strip())
+    crudos = (
+        [str(x or "") for x in valor]
+        if isinstance(valor, (list, tuple))
+        else [str(valor or "")]
+    )
+    piezas = []
+    url_re = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
+    tag_re = re.compile(r"#[0-9A-Za-z_ÁÉÍÓÚÜÑáéíóúüñ]+", re.UNICODE)
+    palabra_re = re.compile(r"^[0-9A-Za-z_ÁÉÍÓÚÜÑáéíóúüñ]+$", re.UNICODE)
+    for crudo in crudos:
+        for url in url_re.findall(crudo):
+            try:
+                piezas.extend(tag_re.findall(unquote(url)))
+            except Exception:
+                pass
+        resto = url_re.sub(" ", crudo)
+        for token in re.split(r"[\s,;]+", resto.strip()):
+            token = token.strip().strip(".,;:!?()[]{}\"'`")
+            if not token:
+                continue
+            if "#" in token:
+                piezas.extend(tag_re.findall(token))
+            elif palabra_re.match(token):
+                piezas.append("#" + token)
     resultado = []
     vistos = set()
     for pieza in piezas:
-        limpio = re.sub(r"[^\w]", "", pieza, flags=re.UNICODE)
-        if not limpio:
+        etiqueta = str(pieza or "").strip()
+        if not etiqueta.startswith("#") or len(etiqueta) <= 1:
             continue
-        etiqueta = "#" + limpio
         if etiqueta.lower() in vistos:
             continue
         vistos.add(etiqueta.lower())

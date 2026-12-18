@@ -242,25 +242,12 @@ def validar_username(valor) -> str:
 
 
 def normalizar_hashtags(valor) -> list:
-    if isinstance(valor, (list, tuple)):
-        piezas = [str(x) for x in valor]
-    else:
-        piezas = re.split(r"[\s,;]+", _texto(valor))
-    resultado: list = []
-    vistos = set()
-    for pieza in piezas:
-        limpio = re.sub(r"[^\w]", "", str(pieza), flags=re.UNICODE)
-        if not limpio:
-            continue
-        etiqueta = "#" + limpio
-        clave = etiqueta.lower()
-        if clave in vistos:
-            continue
-        vistos.add(clave)
-        resultado.append(etiqueta)
-        if len(resultado) >= MAX_HASHTAGS:
-            break
-    return resultado
+    try:
+        from core.perfiles import normalizar_hashtags as _norm
+
+        return _norm(valor, maximo=MAX_HASHTAGS)
+    except Exception:
+        return []
 
 
 def normalizar_urls(valor) -> list:

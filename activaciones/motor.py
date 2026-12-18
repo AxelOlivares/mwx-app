@@ -120,18 +120,12 @@ def _ram_max_mb() -> int:
 
 def _normalizar_hashtags(valor: str) -> list[str]:
     """Devuelve hashtags con '#' garantizado, sin duplicados ni vacios."""
-    tags, vistos = [], set()
-    for token in _parsear_tokens(valor):
-        token = token.strip()
-        if not token:
-            continue
-        if not token.startswith("#"):
-            token = "#" + token.lstrip("@")
-        clave = token.lower()
-        if clave not in vistos:
-            vistos.add(clave)
-            tags.append(token)
-    return tags
+    try:
+        from core.perfiles import normalizar_hashtags
+
+        return normalizar_hashtags(valor)
+    except Exception:
+        return []
 
 
 def _normalizar_menciones(valor: str) -> list[str]:
