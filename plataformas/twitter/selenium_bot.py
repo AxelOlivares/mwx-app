@@ -3930,6 +3930,7 @@ class TwitterBot:
         """
         selectores = [
             "[data-testid='quote']",
+            "a[role='menuitem'][href*='/compose/post']",
             "a[href*='/intent/post']",
         ]
         xpaths = [
@@ -3942,19 +3943,63 @@ class TwitterBot:
         ]
         fin = time.time() + max(0.5, timeout)
         while True:
-            if self._es_ui_nueva():
-                try:
+            items = []
+            try:
+                items = [
+                    item
                     for item in self.driver.find_elements(
                         By.CSS_SELECTOR, "[role='menuitem']"
-                    ):
-                        if not item.is_displayed():
-                            continue
-                        texto = self._texto_visible_elemento(item).strip().lower()
-                        if texto in ("quote", "citar"):
-                            logger.info("Opcion Quote encontrada en menu UI nueva")
-                            return item
+                    )
+                    if item.is_displayed()
+                ]
+            except Exception:
+                items = []
+            # 1) Cualquier idioma: texto Quote/Citar/اقتباس o enlace de cita.
+            for item in items:
+                try:
+                    texto = self._texto_visible_elemento(item).strip().lower()
+                    href = (item.get_attribute("href") or "").lower()
                 except Exception:
-                    pass
+                    continue
+                if (
+                    any(k in texto for k in ("quote", "citar", "اقتباس"))
+                    or "/compose/post" in href
+                    or "/intent/post" in href
+                ):
+                    logger.info("Opcion Quote encontrada en menu (texto/enlace)")
+                    return item
+            # 2) Respaldo por posicion: el menu de RT tiene 2 items
+            #    (Repost + Quote). Si hay >=2, el que no es Repost es Quote.
+            if len(items) >= 2:
+                for item in items:
+                    try:
+                        texto = self._texto_visible_elemento(item).strip().lower()
+                        tid = (item.get_attribute("data-testid") or "").lower()
+                    except Exception:
+                        continue
+                    if tid in ("retweetconfirm", "retweet", "repost"):
+                        continue
+                    if any(
+                        k in texto
+                        for k in (
+                            "repost",
+                            "retweet",
+                            "repostear",
+                            "إعادة النشر",
+                        )
+                    ):
+                        continue
+                    logger.info("Opcion Quote encontrada por posicion en menu")
+                    return item
+            if self._es_ui_nueva() and items:
+                for item in items:
+                    try:
+                        texto = self._texto_visible_elemento(item).strip().lower()
+                    except Exception:
+                        continue
+                    if any(k in texto for k in ("quote", "citar", "اقتباس")):
+                        logger.info("Opcion Quote encontrada en menu UI nueva")
+                        return item
             for sel in selectores:
                 try:
                     btn = self.driver.find_element(By.CSS_SELECTOR, sel)
@@ -7097,12 +7142,17 @@ try {
                             texto = self._texto_visible_elemento(item).strip().lower()
                         except Exception:
                             continue
-                        if texto in (
-                            "repost",
-                            "repostear",
-                            "retweet",
-                            "quote",
-                            "citar",
+                        if any(
+                            k in texto
+                            for k in (
+                                "repost",
+                                "repostear",
+                                "retweet",
+                                "quote",
+                                "citar",
+                                "إعادة النشر",
+                                "اقتباس",
+                            )
                         ):
                             return True
                 except Exception:
@@ -7131,7 +7181,15 @@ try {
                         texto = self._texto_visible_elemento(item).strip().lower()
                     except Exception:
                         continue
-                    if texto in ("repost", "repostear", "retweet"):
+                    if any(
+                        k in texto
+                        for k in (
+                            "repost",
+                            "repostear",
+                            "retweet",
+                            "إعادة النشر",
+                        )
+                    ):
                         return item
             except Exception:
                 pass
