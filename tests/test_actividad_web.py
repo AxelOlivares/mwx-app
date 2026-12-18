@@ -385,10 +385,10 @@ def run(check):
     opciones = constantes.get("OPCIONES") or []
     categorias = constantes.get("CATEGORIAS") or []
     check(
-        "app: la activacion/actividad NO se expone en el dashboard servidor",
+        "app: Actividad y Activación Masiva no se exponen; Local sí",
         "✍️ Actividad" not in opciones
         and "🎯 Activación Masiva" not in opciones
-        and "🖥️ Local (flota)" not in opciones,
+        and "🖥️ Local (flota)" in opciones,
         f"(opciones={len(opciones)})",
     )
     check(

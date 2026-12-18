@@ -269,9 +269,9 @@ def _acciones_principales(usuario: dict):
     columnas = st.columns(4, gap="small")
     acciones = [
         ("📰", "Publicar", "📰 Posts / Mantenimientos", True),
+        ("🖥️", "Campaña local", "🖥️ Local (flota)", False),
         ("🚨", "Alertas", "🚨 Alertas", False),
         ("📊", "Ver reportes", "📊 Reportes", False),
-        ("📈", "Monitor", "📈 Monitor: Actividad", False),
     ]
     for columna, (icono, texto, operacion, primario) in zip(columnas, acciones):
         with columna:

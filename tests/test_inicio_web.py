@@ -119,14 +119,14 @@ def run(check):
     )
     etiquetas = " ".join(str(boton.label or "") for boton in at.button)
     check(
-        "inicio: accesos rapidos a publicar, alertas, reportes y monitor",
+        "inicio: accesos rapidos a publicar, campana local, alertas y reportes",
         all(
             palabra in etiquetas
             for palabra in (
                 "Publicar",
+                "Campaña local",
                 "Alertas",
                 "Ver reportes",
-                "Monitor",
             )
         ),
     )

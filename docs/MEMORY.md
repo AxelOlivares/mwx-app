@@ -55,9 +55,10 @@
 
 ## Servidor ligero (2026-12-17)
 - **Activaciones solo en local (ejecutables)**: retiradas del dashboard servidor
-  las operaciones `🎯 Activación Masiva`, `🖥️ Local (flota)`, `✍️ Actividad`,
-  `⚡ RTS / Activaciones` e `❤️ Influencia: Likes` (nav, dispatch e Inicio).
-  Quedan 13 operaciones base y 4 categorías; Reportar Posts pasó a Monitoreo.
+  `🎯 Activación Masiva`, `✍️ Actividad`, `⚡ RTS / Activaciones` e
+  `❤️ Influencia: Likes` (nav, dispatch e Inicio). **Restaurada `🖥️ Local (flota)`**
+  a pedido del dueño en «✍️ Publicar y programar» y como acceso rápido
+  «Campaña local» en Inicio. Quedan 14 operaciones base y 4 categorías.
 - **Calentamiento/mantenimiento**: dias alternos por defecto
   (`CALENTAMIENTO_DIAS_ALTERNOS=1`), máximo una tanda por día activo
   (`CALENTAMIENTO_UNA_POR_DIA=1`, estado `data/.calentamiento_ultimo_dia`),

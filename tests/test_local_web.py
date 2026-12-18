@@ -993,12 +993,23 @@ def run(check):
     opciones = constantes.get("OPCIONES") or []
     categorias = constantes.get("CATEGORIAS") or []
     check(
-        "app: '🖥️ Local (flota)' retirado del dashboard servidor",
-        "🖥️ Local (flota)" not in opciones
-        and all("🖥️ Local (flota)" not in ops for _, ops in categorias)
-        and "from web.operaciones.local import render" not in fuente_app
-        and 'seleccion.startswith("🖥️")' not in fuente_app,
+        "app: '🖥️ Local (flota)' está en OPCIONES y en una categoría",
+        "🖥️ Local (flota)" in opciones
+        and any("🖥️ Local (flota)" in ops for _, ops in categorias),
         f"(opciones={len(opciones)})",
+    )
+    check(
+        "app: Local vive en '✍️ Publicar y programar'",
+        any(
+            "🖥️ Local (flota)" in ops
+            and "Publicar" in nombre
+            for nombre, ops in categorias
+        ),
+    )
+    check(
+        "app: dispatch de Local importa la página y usa su prefijo",
+        "from web.operaciones.local import render" in fuente_app
+        and 'seleccion.startswith("🖥️")' in fuente_app,
     )
 
     # ---------------- 6) Backend importado PEREZOSAMENTE ----------------

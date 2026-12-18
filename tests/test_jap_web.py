@@ -1734,8 +1734,8 @@ def run(check):
         == ["📊 Datos y cuentas"],
     )
     check(
-        "jap: las 13 operaciones base y las 4 categorias siguen intactas",
-        len(opciones) == 13
+        "jap: las 14 operaciones base y las 4 categorias siguen intactas",
+        len(opciones) == 14
         and len(categorias) == 4
         and set(en_categorias)
         == set(opciones) | set(admin) | set(constantes.get("OPCIONES_CREAR") or []),

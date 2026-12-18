@@ -43,6 +43,7 @@ OPCIONES = [
     "⏰ Reparto por Hora",
     "📅 Calendario: Programación",
     "🖼️ Multimedia",
+    "🖥️ Local (flota)",
     "🚩 Reportar Posts",
     "🚨 Alertas",
     "💬 Crisis: Respuestas",
@@ -79,6 +80,7 @@ CATEGORIAS = [
             "⏰ Reparto por Hora",
             "📅 Calendario: Programación",
             "🖼️ Multimedia",
+            "🖥️ Local (flota)",
         ],
     ),
     (
@@ -116,6 +118,7 @@ ETIQUETAS_OPERACION = {
     "⏰ Reparto por Hora": "Reparto por hora",
     "📅 Calendario: Programación": "Calendario",
     "🖼️ Multimedia": "Multimedia",
+    "🖥️ Local (flota)": "Local",
     "🚩 Reportar Posts": "Reportar",
     "🚨 Alertas": "Alertas",
     "💬 Crisis: Respuestas": "Crisis",
@@ -489,6 +492,9 @@ def main():
         render(usuario)
     elif seleccion.startswith("⏰"):
         from web.operaciones.reparto_hora import render
+        render(usuario)
+    elif seleccion.startswith("🖥️"):
+        from web.operaciones.local import render
         render(usuario)
     elif seleccion.startswith("🚨"):
         from web.operaciones.alertas import render
