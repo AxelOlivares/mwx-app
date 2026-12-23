@@ -203,7 +203,7 @@ jobs:
   release:
     name: Release ${{ matrix.nombre }} ${{ matrix.version }}
     needs: [preparar, build]
-    if: ${{ !cancelled() }}
+    if: ${{ needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
