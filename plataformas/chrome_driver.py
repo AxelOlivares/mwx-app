@@ -796,6 +796,53 @@ def _ajustar_platform_name_mac(patcher) -> None:
         pass
 
 
+def _usar_requests_en_patcher() -> None:
+    """Descarga el chromedriver con ``requests`` (certifi + timeout).
+
+    En la app empaquetada de macOS, ``urllib`` no encuentra el cafile de
+    Python y falla con ``CERTIFICATE_VERIFY_FAILED``; ``requests`` usa
+    certifi (el login/API de la app ya funciona con el). Ademas agrega
+    timeout para no colgarse en redes lentas. Reemplaza ``urlopen`` y
+    ``urlretrieve`` DENTRO del modulo ``undetected_chromedriver.patcher``
+    (los nombres que usa ``Patcher.auto``). Nunca lanza.
+    """
+    try:
+        import undetected_chromedriver.patcher as _pmod
+        if getattr(_pmod, "_mwx_requests_patch", False):
+            return
+        import io
+        import requests as _requests
+
+        def _urlopen(url, *args, **kwargs):
+            resp = _requests.get(url, timeout=45)
+            resp.raise_for_status()
+            return io.BytesIO(resp.content)
+
+        def _urlretrieve(url, filename=None, *args, **kwargs):
+            resp = _requests.get(url, timeout=90, stream=True)
+            resp.raise_for_status()
+            if not filename:
+                fd, filename = tempfile.mkstemp(prefix="mwx_cd_", suffix=".zip")
+                os.close(fd)
+            with open(filename, "wb") as fh:
+                for chunk in resp.iter_content(1024 * 128):
+                    if chunk:
+                        fh.write(chunk)
+            return filename, resp.headers
+
+        _pmod.urlopen = _urlopen
+        _pmod.urlretrieve = _urlretrieve
+        _pmod._mwx_requests_patch = True
+        logger.info(
+            "[chrome_driver] Descarga del chromedriver via requests "
+            "(certifi + timeout)"
+        )
+    except Exception as e:
+        logger.debug(
+            f"[chrome_driver] No se pudo parchear la descarga del patcher: {e}"
+        )
+
+
 def _bootstrap_driver(ruta_destino: str, version) -> str:
     """Descarga/parchea chromedriver UNA vez y lo copia a la ruta estable.
 
@@ -807,7 +854,15 @@ def _bootstrap_driver(ruta_destino: str, version) -> str:
     )
     patcher = uc.Patcher(version_main=version or 0)
     _ajustar_platform_name_mac(patcher)
-    patcher.auto()
+    _usar_requests_en_patcher()
+    try:
+        patcher.auto()
+    except Exception as e:
+        logger.error(
+            f"[chrome_driver] Fallo preparando el chromedriver "
+            f"(version_main={version}): {type(e).__name__}: {e}"
+        )
+        raise
     origen = patcher.executable_path
     if not _esta_parcheado(origen):
         patcher.patch_exe()

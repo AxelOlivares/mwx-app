@@ -50,7 +50,7 @@ _CLAVES_SECRETAS = frozenset(
         "password",
         "passwd",
         "contrasena",
-        "contraseña",
+        "contraseÃ±a",
         "token",
         "cookies",
         "cookie",
@@ -81,9 +81,9 @@ def _version() -> str:
     try:
         from mwx_app import __version__
 
-        return str(__version__ or "1.1.10")
+        return str(__version__ or "1.1.11")
     except Exception:
-        return "1.1.10"
+        return "1.1.11"
 
 
 def _imprimir_seguro(texto: str) -> None:
@@ -480,6 +480,25 @@ def _ejecutar_selftest(argumentos) -> int:
     return 0 if resultado.get("ok") else 1
 
 
+def _configurar_log_archivo() -> None:
+    """Escribe los logs de la app en DATA_DIR/data/logs/mwx_app.log."""
+    try:
+        from loguru import logger as _logger
+        from mwx_app import config as _config
+
+        ruta = _config.ruta_datos("logs/mwx_app.log")
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        _logger.add(
+            str(ruta),
+            rotation="2 MB",
+            retention=3,
+            encoding="utf-8",
+            level="INFO",
+        )
+    except Exception:
+        pass
+
+
 def _ruta_log() -> str:
     try:
         from mwx_app import config
@@ -578,6 +597,7 @@ def main(argv=None) -> int:
                 pass
             return 1
 
+    _configurar_log_archivo()
     try:
         from mwx_app.ui import ejecutar_app
 
@@ -587,8 +607,8 @@ def main(argv=None) -> int:
         _registrar_fatal(error)
         _mostrar_error_fatal(
             "No se pudo abrir MWX APP.\n\n"
-            "Cierra la aplicación, revisa que tengas conexión a internet "
-            "e inténtalo de nuevo. Si el problema continúa, contacta a tu administrador."
+            "Cierra la aplicaciÃ³n, revisa que tengas conexiÃ³n a internet "
+            "e intÃ©ntalo de nuevo. Si el problema continÃºa, contacta a tu administrador."
         )
         return 1
 

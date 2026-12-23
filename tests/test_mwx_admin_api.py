@@ -753,7 +753,7 @@ def run(check) -> None:
                 r.status_code == 200
                 and [x.get("version") for x in datos_rel.get("releases", [])]
                 == ["1.2.3"]
-                and datos_rel.get("version_actual") == "1.1.10",
+                and datos_rel.get("version_actual") == "1.1.11",
                 str(datos_rel)[:300],
             )
             r = cliente.get(

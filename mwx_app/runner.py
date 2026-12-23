@@ -957,8 +957,8 @@ def _diagnostico_navegadores(config: dict, resumen: dict, usuarios: list) -> dic
         return salida
     if usados == 0:
         aviso = (
-            "No se pudo abrir ningún Chrome: revisa Chrome instalado / "
-            "chromedriver / RAM."
+            "No se pudo abrir ningún Chrome: revisa Chrome instalado, la "
+            "descarga del chromedriver (internet) o la RAM."
         )
     elif origen == "ajustes" and solicitados != panel:
         aviso = (

@@ -873,7 +873,7 @@ def _probar_ui(check) -> None:
 
         check(
             "ui: versiones por defecto actuales y coordinador usa __version__",
-            VERSIONES_DEFECTO.get("mwx_app") == "1.1.10"
+            VERSIONES_DEFECTO.get("mwx_app") == "1.1.11"
             and VERSIONES_DEFECTO.get("branding") == "1.0.11"
             and VERSIONES_DEFECTO.get("coordinador") == coord_version,
             str(VERSIONES_DEFECTO),

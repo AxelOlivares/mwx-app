@@ -72,7 +72,7 @@ PLATAFORMAS = {
     "macOS Apple Silicon (arm64)": "mac-arm64",
     "macOS Intel (x86_64)": "mac-intel",
 }
-VERSIONES_DEFECTO = {"mwx_app": "1.1.10", "branding": "1.0.11", "coordinador": __version__}
+VERSIONES_DEFECTO = {"mwx_app": "1.1.11", "branding": "1.0.11", "coordinador": __version__}
 
 
 # ---------------------------------------------------------------------------
