@@ -6,7 +6,7 @@
   app Dokploy `mwx-api` id Hzq7QBAB_VhFBrWV2j2mm, Dockerfile `/api/Dockerfile`,
   puerto 8000, env copiado del antiguo mwx-api). `MWX_API_URL=https://mwx.app`
   en el servicio `mwx-app`. BD Supabase. DNS `mwx.app` -> 24.199.96.251.
-- Releases publicadas: MWX APP **1.1.9**, MWX BRANDING **branding-1.0.10**,
+- Releases publicadas: MWX APP Windows **1.1.10**, Mac arm64 **1.1.10-mac-arm64**; antes 1.1.9, MWX BRANDING **branding-1.0.10**,
   MWX COORDINADOR **coordinador-1.0.1** (descarga en
   `https://mwx.app/v1/app/descargar?app=coordinador`). El código local va en
   1.1.10 / 1.0.11 / 1.0.2 (rediseño UI + paridad flota local + Mac arm64);
