@@ -87,7 +87,7 @@ jobs:
               filas.append(
                   dict(
                       base,
-                      runner="macos-15",
+                      runner="macos-26",
                       arch="arm64",
                       artifact=f"{info['prefijo']}-mac-arm64-{version}.zip",
                       continue_on_error=False,
@@ -125,6 +125,9 @@ jobs:
     name: ${{ matrix.label }} (${{ matrix.arch }})
     needs: preparar
     runs-on: ${{ matrix.runner }}
+    env:
+      # El .app debe arrancar en macOS 14 (Sonoma) o superior.
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
     continue-on-error: ${{ matrix.continue_on_error }}
     strategy:
       fail-fast: false
