@@ -208,7 +208,7 @@ build_branding.bat
 # Salida: dist/MWX BRANDING/MWX BRANDING.exe
 ```
 
-- `config.json` junto al `.exe` debe tener `{"api_url": "https://mwx-api-production.up.railway.app"}`.
+- `config.json` junto al `.exe` debe tener `{"api_url": "https://mwx.app"}`.
 - Login: usuario del API. Para ver TODA la flota, el servicio `mwx-api` debe
   definir `MWX_BRANDING_USERS=usuario1,usuario2` y el usuario debe existir.
 - Datos locales: `%LOCALAPPDATA%/MWX Branding` (BD SQLite, plan y reportes).

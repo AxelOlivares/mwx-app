@@ -188,7 +188,7 @@ jobs:
           if [ -f config.json ]; then
             cp config.json "$CARPETA/"
           else
-            printf '{"api_url": "%s"}\n' "https://mwx-api-production.up.railway.app" > "$CARPETA/config.json"
+            printf '{"api_url": "%s"}\n' "https://mwx.app" > "$CARPETA/config.json"
           fi
           cp "${{ matrix.leeme }}" "$CARPETA/"
           ditto -c -k --sequesterRsrc --keepParent "$CARPETA" "${{ matrix.artifact }}"
