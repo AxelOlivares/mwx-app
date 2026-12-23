@@ -87,7 +87,7 @@ jobs:
               filas.append(
                   dict(
                       base,
-                      runner="macos-26",
+                      runner="xcode-27",
                       arch="arm64",
                       artifact=f"{info['prefijo']}-mac-arm64-{version}.zip",
                       continue_on_error=False,

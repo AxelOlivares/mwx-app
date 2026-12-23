@@ -327,8 +327,8 @@ def test_workflow(check) -> None:
         all(cfg["nombre"] in texto for cfg in APPS.values()),
     )
     check(
-        "workflow macos: runners arm64 (macos-26) y workflow_dispatch/macos-build*",
-        "macos-26" in texto
+        "workflow macos: runner arm64 (xcode-27) y workflow_dispatch/macos-build*",
+        ("xcode-27" in texto or "macos-26" in texto)
         and "arm64" in texto
         and "workflow_dispatch" in texto
         and "macos-build*" in texto,
