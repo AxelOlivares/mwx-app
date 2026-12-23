@@ -72,7 +72,7 @@ PLATAFORMAS = {
     "macOS Apple Silicon (arm64)": "mac-arm64",
     "macOS Intel (x86_64)": "mac-intel",
 }
-VERSIONES_DEFECTO = {"mwx_app": "1.1.8", "branding": "1.0.10", "coordinador": __version__}
+VERSIONES_DEFECTO = {"mwx_app": "1.1.10", "branding": "1.0.11", "coordinador": __version__}
 
 
 # ---------------------------------------------------------------------------
@@ -123,12 +123,83 @@ def _check(padre, texto: str, variable: tk.Variable, fondo: str = theme.SUPERFIC
         selectcolor=theme.SUPERFICIE_ALT,
         fg=theme.TEXTO_SEC,
         activeforeground=theme.TEXTO,
-        highlightthickness=0,
+        highlightthickness=1,
+        highlightbackground=fondo,
+        highlightcolor=theme.FOCO,
         bd=0,
         anchor="w",
+        takefocus=True,
         font=(theme.FAMILIA_PREFERIDA, 9),
         cursor="hand2",
     )
+
+
+def _crear_tooltip(widget, texto: str, demora_ms: int = 500):
+    """Tooltip discreto tras 500 ms de hover o al recibir foco."""
+    estado = {"id": None, "ventana": None}
+
+    def _ocultar(_evento=None):
+        if estado["id"] is not None:
+            try:
+                widget.after_cancel(estado["id"])
+            except tk.TclError:
+                pass
+            estado["id"] = None
+        ventana = estado["ventana"]
+        estado["ventana"] = None
+        if ventana is not None:
+            try:
+                ventana.destroy()
+            except tk.TclError:
+                pass
+
+    def _mostrar():
+        estado["id"] = None
+        if estado["ventana"] is not None:
+            return
+        try:
+            x = widget.winfo_rootx() + 8
+            y = widget.winfo_rooty() + widget.winfo_height() + 6
+            ventana = tk.Toplevel(widget)
+            ventana.wm_overrideredirect(True)
+            ventana.wm_geometry(f"+{x}+{y}")
+            tk.Label(
+                ventana,
+                text=texto,
+                bg=theme.SUPERFICIE_ALT,
+                fg=theme.TEXTO,
+                font=(theme.FAMILIA_PREFERIDA, 9),
+                padx=8,
+                pady=4,
+                highlightthickness=1,
+                highlightbackground=theme.BORDE,
+                justify="left",
+            ).pack()
+            estado["ventana"] = ventana
+        except tk.TclError:
+            estado["ventana"] = None
+
+    def _programar(_evento=None):
+        if estado["id"] is not None:
+            try:
+                widget.after_cancel(estado["id"])
+            except tk.TclError:
+                pass
+        try:
+            estado["id"] = widget.after(demora_ms, _mostrar)
+        except tk.TclError:
+            estado["id"] = None
+
+    try:
+        widget.bind("<Enter>", _programar, add="+")
+        widget.bind("<Leave>", _ocultar, add="+")
+        widget.bind("<FocusIn>", _programar, add="+")
+        widget.bind("<FocusOut>", _ocultar, add="+")
+        widget.bind("<ButtonPress>", _ocultar, add="+")
+        widget.bind("<Destroy>", _ocultar, add="+")
+    except tk.TclError:
+        pass
+    return _ocultar
 
 
 def _spin(padre, variable: tk.Variable, desde: int, hasta: int, ancho: int = 8) -> tk.Spinbox:
@@ -151,6 +222,156 @@ def _spin(padre, variable: tk.Variable, desde: int, hasta: int, ancho: int = 8) 
     )
 
 
+def _panel_desplazable(padre, fondo: str = theme.SUPERFICIE):
+    """Crea un panel con Canvas + scrollbar vertical (sin bind_all global).
+
+    Devuelve ``(contenedor, lienzo, interior)``. El ``interior`` es el frame
+    donde se deben empaquetar los controles; la rueda del raton se enlaza
+    SOLO a los widgets de este panel.
+    """
+    contenedor = tk.Frame(padre, bg=fondo)
+    lienzo = tk.Canvas(
+        contenedor,
+        bg=fondo,
+        highlightthickness=0,
+        bd=0,
+        relief="flat",
+    )
+    barra = ttk.Scrollbar(contenedor, orient="vertical", command=lienzo.yview)
+    lienzo.configure(yscrollcommand=barra.set)
+    barra.pack(side="right", fill="y")
+    lienzo.pack(side="left", fill="both", expand=True)
+    interior = tk.Frame(lienzo, bg=fondo)
+    ventana = lienzo.create_window((0, 0), window=interior, anchor="nw")
+
+    def _actualizar_region(_evento=None):
+        try:
+            lienzo.configure(scrollregion=lienzo.bbox("all"))
+        except tk.TclError:
+            pass
+
+    def _ajustar_ancho(evento):
+        try:
+            lienzo.itemconfigure(ventana, width=max(1, int(evento.width)))
+        except tk.TclError:
+            pass
+
+    interior.bind("<Configure>", _actualizar_region, add="+")
+    lienzo.bind("<Configure>", _ajustar_ancho, add="+")
+    return contenedor, lienzo, interior
+
+
+def _vincular_rueda_panel(interior, lienzo) -> None:
+    """Rueda del raton limitada a los widgets del panel desplazable."""
+
+    def _rueda(evento):
+        try:
+            delta = int(getattr(evento, "delta", 0) or 0)
+        except (TypeError, ValueError):
+            delta = 0
+        if sys.platform == "darwin":
+            pasos = -max(1, abs(delta)) if delta else 0
+            if delta < 0:
+                pasos = max(1, abs(delta))
+        else:
+            if delta == 0:
+                pasos = 0
+            else:
+                pasos = -int(delta / 120) if abs(delta) >= 120 else (-1 if delta > 0 else 1)
+        if pasos:
+            try:
+                primero, ultimo = lienzo.yview()
+                if not (primero <= 0.0 and ultimo >= 1.0):
+                    lienzo.yview_scroll(pasos, "units")
+            except tk.TclError:
+                pass
+        return "break"
+
+    def _enlazar(widget):
+        if isinstance(widget, (tk.Listbox, tk.Text)):
+            return
+        try:
+            widget.bind("<MouseWheel>", _rueda, add="+")
+        except tk.TclError:
+            pass
+        for hijo in widget.winfo_children():
+            _enlazar(hijo)
+
+    try:
+        lienzo.bind("<MouseWheel>", _rueda, add="+")
+    except tk.TclError:
+        pass
+    _enlazar(interior)
+
+
+def _vincular_hover(tree: ttk.Treeview) -> None:
+    """Hover solo en la fila actual (conserva la zebra base)."""
+    estado = {"iid": ""}
+
+    def _aplicar(iid: str, hover: bool) -> None:
+        if not iid:
+            return
+        try:
+            if not tree.exists(iid):
+                return
+            if hover:
+                tree.item(iid, tags=("hover",))
+            else:
+                filas = tree.get_children()
+                try:
+                    indice = filas.index(iid)
+                except ValueError:
+                    indice = 0
+                tree.item(
+                    iid, tags=("par",) if indice % 2 == 0 else ("impar",)
+                )
+        except tk.TclError:
+            pass
+
+    def _cambiar(iid: str) -> None:
+        previo = estado["iid"]
+        iid = iid or ""
+        if previo == iid:
+            return
+        _aplicar(previo, False)
+        _aplicar(iid, True)
+        estado["iid"] = iid
+
+    def _mover(evento):
+        try:
+            _cambiar(tree.identify_row(evento.y))
+        except tk.TclError:
+            pass
+
+    def _salir(_evento=None):
+        _cambiar("")
+
+    try:
+        tree.bind("<Motion>", _mover, add="+")
+        tree.bind("<Leave>", _salir, add="+")
+    except tk.TclError:
+        pass
+
+
+def _tag_fila(indice: int) -> tuple:
+    return ("par",) if int(indice) % 2 == 0 else ("impar",)
+
+
+def _actualizar_vacio(tree: ttk.Treeview, mensaje: str) -> None:
+    """Muestra un estado vacío explicativo solo si no hay filas."""
+    etiqueta = getattr(tree, "_lbl_vacio", None)
+    if etiqueta is None:
+        return
+    try:
+        if len(tree.get_children()) == 0:
+            etiqueta.configure(text=mensaje)
+            etiqueta.place(relx=0.5, rely=0.58, anchor="center")
+        else:
+            etiqueta.place_forget()
+    except tk.TclError:
+        pass
+
+
 def _tabla(padre, columnas, alto: int = 10, selectmode: str = "browse"):
     """Crea una tabla con scrollbars. `columnas`: [(clave, titulo, ancho)]."""
     contenedor = tk.Frame(padre, bg=theme.SUPERFICIE)
@@ -164,6 +385,12 @@ def _tabla(padre, columnas, alto: int = 10, selectmode: str = "browse"):
     for clave, titulo, ancho in columnas:
         tree.heading(clave, text=titulo, anchor="w")
         tree.column(clave, width=ancho, minwidth=50, anchor="w", stretch=True)
+    try:
+        tree.tag_configure("par", background=theme.SUPERFICIE)
+        tree.tag_configure("impar", background="#0E151E")
+        tree.tag_configure("hover", background=theme.SUPERFICIE_ALT)
+    except tk.TclError:
+        pass
     vs = ttk.Scrollbar(contenedor, orient="vertical", command=tree.yview)
     hs = ttk.Scrollbar(contenedor, orient="horizontal", command=tree.xview)
     tree.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
@@ -173,12 +400,29 @@ def _tabla(padre, columnas, alto: int = 10, selectmode: str = "browse"):
     contenedor.rowconfigure(0, weight=1)
     contenedor.columnconfigure(0, weight=1)
     contenedor.pack(fill="both", expand=True)
+    etiqueta_vacia = tk.Label(
+        contenedor,
+        text="",
+        bg=theme.SUPERFICIE,
+        fg=theme.TEXTO_SEC,
+        font=(theme.FAMILIA_PREFERIDA, 10),
+        justify="center",
+    )
+    tree._lbl_vacio = etiqueta_vacia  # type: ignore[attr-defined]
+    tree._contenedor = contenedor  # type: ignore[attr-defined]
+    _vincular_hover(tree)
     return tree
 
 
 def _limpiar_tree(tree: ttk.Treeview) -> None:
     for item in tree.get_children():
         tree.delete(item)
+    etiqueta = getattr(tree, "_lbl_vacio", None)
+    if etiqueta is not None:
+        try:
+            etiqueta.place_forget()
+        except tk.TclError:
+            pass
 
 
 def _fmt_fecha(valor) -> str:
@@ -424,6 +668,12 @@ class CoordinadorApp:
         self.usuario = {}
         self._cola: "queue.Queue" = queue.Queue()
         self._after_cola = None
+        self._after_banner = None
+        self._banner_token = 0
+        self._banner = None
+        self._banner_texto = None
+        self._lbl_ocupado = None
+        self._ocupado_activo = False
         self._login_en_curso = False
         self._configurar_ventana()
         self._contenedor = tk.Frame(root, bg=theme.FONDO)
@@ -480,21 +730,55 @@ class CoordinadorApp:
 
     def _cargar_icono(self) -> None:
         try:
+            carpetas = []
             base = getattr(sys, "_MEIPASS", None)
-            rutas = []
             if base:
-                rutas.append(os.path.join(base, "assets", "mwx_app.ico"))
-            rutas.append(
+                carpetas.append(os.path.join(base, "assets"))
+            carpetas.append(
                 os.path.join(
                     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                     "assets",
-                    "mwx_app.ico",
                 )
             )
-            for ruta in rutas:
-                if os.path.isfile(ruta):
-                    self.root.iconbitmap(ruta)
-                    return
+            try:
+                ejecutable = os.path.abspath(sys.executable)
+                carpeta_exe = os.path.dirname(ejecutable)
+                carpetas.append(os.path.join(carpeta_exe, "assets"))
+                if sys.platform == "darwin":
+                    app_dir = os.path.dirname(carpeta_exe)
+                    carpetas.append(
+                        os.path.join(app_dir, "Resources", "assets")
+                    )
+                    carpetas.append(
+                        os.path.join(os.path.dirname(app_dir), "assets")
+                    )
+                else:
+                    carpetas.append(
+                        os.path.join(carpeta_exe, "_internal", "assets")
+                    )
+            except Exception:
+                pass
+            vistas = set()
+            for carpeta in carpetas:
+                if carpeta in vistas:
+                    continue
+                vistas.add(carpeta)
+                ico = os.path.join(carpeta, "mwx_app.ico")
+                if os.path.isfile(ico):
+                    try:
+                        self.root.iconbitmap(ico)
+                        return
+                    except Exception:
+                        pass
+                png = os.path.join(carpeta, "mwx_logo.png")
+                if os.path.isfile(png):
+                    try:
+                        imagen = tk.PhotoImage(file=png)
+                        self.root.iconphoto(True, imagen)
+                        self._icono = imagen
+                        return
+                    except Exception:
+                        pass
         except Exception:
             pass
 
@@ -507,7 +791,93 @@ class CoordinadorApp:
         except tk.TclError:
             pass
 
+    def ocupado(self, activo: bool, texto: str = "Cargando…") -> None:
+        """Indicador discreto de espera (cursor + etiqueta en cabecera)."""
+        self._ocupado_activo = bool(activo)
+        try:
+            self.root.configure(cursor="watch" if activo else "")
+        except tk.TclError:
+            pass
+        etiqueta = getattr(self, "_lbl_ocupado", None)
+        if etiqueta is not None:
+            try:
+                etiqueta.configure(text=f"⏳ {texto}" if activo else "")
+            except tk.TclError:
+                pass
+        try:
+            self.root.update_idletasks()
+        except tk.TclError:
+            pass
+
+    def _ocultar_banner(self, token: int = -1) -> None:
+        if token != -1 and token != self._banner_token:
+            return
+        self._after_banner = None
+        marco = getattr(self, "_banner", None)
+        if marco is not None:
+            try:
+                marco.pack_forget()
+            except tk.TclError:
+                pass
+
+    def mostrar_banner(
+        self, texto: str, tipo: str = "ok", persistente: bool = False
+    ) -> None:
+        """Banner de resultado: éxitos ~4 s; avisos/errores permanecen."""
+        marco = getattr(self, "_banner", None)
+        etiqueta = getattr(self, "_banner_texto", None)
+        if marco is None or etiqueta is None:
+            self.estado(texto, error=(tipo in ("error", "aviso")))
+            return
+        if self._after_banner is not None:
+            try:
+                self.root.after_cancel(self._after_banner)
+            except tk.TclError:
+                pass
+            self._after_banner = None
+        self._banner_token += 1
+        token = self._banner_token
+        colores = {
+            "ok": (theme.EXITO, "✓"),
+            "aviso": (theme.AVISO, "⚠"),
+            "error": (theme.PELIGRO, "✕"),
+            "info": (theme.ACENTO, "ℹ"),
+        }
+        color, simbolo = colores.get(tipo, colores["info"])
+        try:
+            etiqueta.configure(text=f"{simbolo}  {texto}", fg=theme.TEXTO)
+            marco.configure(highlightbackground=color)
+            marco.pack(
+                fill="x",
+                padx=16,
+                pady=(0, 6),
+                before=getattr(self, "notebook", None),
+            )
+        except tk.TclError:
+            return
+        if not persistente and tipo == "ok":
+            try:
+                self._after_banner = self.root.after(
+                    4200, lambda t=token: self._ocultar_banner(t)
+                )
+            except tk.TclError:
+                self._after_banner = None
+
     def _limpiar_contenedor(self) -> None:
+        if self._after_banner is not None:
+            try:
+                self.root.after_cancel(self._after_banner)
+            except tk.TclError:
+                pass
+            self._after_banner = None
+        self._banner = None
+        self._banner_texto = None
+        self._lbl_ocupado = None
+        self._ocupado_activo = False
+        try:
+            self.root.configure(cursor="")
+        except tk.TclError:
+            pass
         for hijo in self._contenedor.winfo_children():
             hijo.destroy()
 
@@ -852,7 +1222,7 @@ class CoordinadorApp:
     def _mostrar_principal(self) -> None:
         self._limpiar_contenedor()
         cabecera = tk.Frame(self._contenedor, bg=theme.FONDO)
-        cabecera.pack(fill="x", padx=16, pady=(14, 4))
+        cabecera.pack(fill="x", padx=16, pady=(12, 4))
         izquierda = tk.Frame(cabecera, bg=theme.FONDO)
         izquierda.pack(side="left")
         tk.Label(
@@ -869,19 +1239,38 @@ class CoordinadorApp:
             fg=theme.TEXTO,
             font=(self.familia, 11, "bold"),
         ).pack(side="left", pady=(6, 0))
+        tk.Label(
+            izquierda,
+            text="  ·  Usuarios, cuentas, campañas y actualizaciones",
+            bg=theme.FONDO,
+            fg=theme.TEXTO_SEC,
+            font=(self.familia, 9),
+        ).pack(side="left", pady=(8, 0))
+
         derecha = tk.Frame(cabecera, bg=theme.FONDO)
         derecha.pack(side="right")
+        self._lbl_ocupado = tk.Label(
+            derecha,
+            text="",
+            bg=theme.FONDO,
+            fg=theme.ACENTO,
+            font=(self.familia, 9),
+        )
+        self._lbl_ocupado.pack(side="left", padx=(0, 10))
         username = str(self.usuario.get("username") or "")
         nombre = str(self.usuario.get("nombre") or "")
-        theme.etiqueta_campo(
+        tk.Label(
             derecha,
-            f"@{username}" + (f" · {nombre}" if nombre else ""),
-            fondo=theme.FONDO,
-            color=theme.TEXTO_SEC,
+            text=f"@{username}" + (f" · {nombre}" if nombre else ""),
+            bg=theme.FONDO,
+            fg=theme.TEXTO,
+            font=(self.familia, 9, "bold"),
         ).pack(side="left", padx=(0, 10))
-        theme.boton_secundario(
+        btn_actualizar = theme.boton_secundario(
             derecha, "Actualizar", self._recargar_actual, padx=12, pady=6
-        ).pack(side="left", padx=(0, 6))
+        )
+        btn_actualizar.pack(side="left", padx=(0, 6))
+        _crear_tooltip(btn_actualizar, "Recarga la pestaña actual (F5)")
         theme.boton_secundario(
             derecha, "Cerrar sesión", self._cerrar_sesion, padx=12, pady=6
         ).pack(side="left")
@@ -889,22 +1278,65 @@ class CoordinadorApp:
         estilo = ttk.Style(self.root)
         try:
             estilo.configure(
-                "TNotebook", background=theme.FONDO, borderwidth=0
+                "TNotebook",
+                background=theme.FONDO,
+                borderwidth=0,
+                tabmargins=(0, 0, 0, 0),
             )
             estilo.configure(
                 "TNotebook.Tab",
                 background=theme.SUPERFICIE,
                 foreground=theme.TEXTO_SEC,
-                padding=(16, 9),
+                padding=(16, 10),
                 font=(self.familia, 10),
+                bordercolor=theme.BORDE,
+                lightcolor=theme.SUPERFICIE,
             )
             estilo.map(
                 "TNotebook.Tab",
                 background=[("selected", theme.SUPERFICIE_ALT)],
-                foreground=[("selected", theme.TEXTO)],
+                foreground=[("selected", theme.ACENTO)],
+                lightcolor=[("selected", theme.ACENTO)],
+                padding=[("selected", (16, 11))],
             )
         except tk.TclError:
             pass
+
+        # Banner de resultado (oculto hasta que haya algo que confirmar).
+        self._banner = tk.Frame(
+            self._contenedor,
+            bg=theme.SUPERFICIE_ALT,
+            highlightbackground=theme.EXITO,
+            highlightthickness=1,
+            padx=12,
+            pady=6,
+        )
+        self._banner_texto = tk.Label(
+            self._banner,
+            text="",
+            bg=theme.SUPERFICIE_ALT,
+            fg=theme.TEXTO,
+            font=(self.familia, 9, "bold"),
+            anchor="w",
+        )
+        self._banner_texto.pack(side="left", fill="x", expand=True)
+        btn_cerrar_banner = tk.Button(
+            self._banner,
+            text="✕",
+            command=self._ocultar_banner,
+            bg=theme.SUPERFICIE_ALT,
+            fg=theme.TEXTO_SEC,
+            activebackground=theme.BORDE,
+            activeforeground=theme.TEXTO,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+            font=(self.familia, 9),
+            padx=6,
+            pady=0,
+        )
+        btn_cerrar_banner.pack(side="right")
 
         self.notebook = ttk.Notebook(self._contenedor)
         self.notebook.pack(fill="both", expand=True, padx=16, pady=(6, 10))
@@ -919,6 +1351,10 @@ class CoordinadorApp:
         self.notebook.add(self.tab_actividad, text="  Actividad / Seguridad  ")
         self.notebook.add(self.tab_releases, text="  Ejecutable / Actualizaciones  ")
         self.notebook.bind("<<NotebookTabChanged>>", self._cambio_tab)
+        try:
+            self.root.bind("<F5>", lambda _e: self._recargar_actual())
+        except tk.TclError:
+            pass
         self.tab_usuarios.recargar()
 
     def _tab_actual(self):
@@ -950,6 +1386,16 @@ class CoordinadorApp:
             except tk.TclError:
                 pass
             self._after_cola = None
+        if self._after_banner is not None:
+            try:
+                self.root.after_cancel(self._after_banner)
+            except tk.TclError:
+                pass
+            self._after_banner = None
+        try:
+            self.root.unbind("<F5>")
+        except tk.TclError:
+            pass
         try:
             self.root.destroy()
         except tk.TclError:
@@ -1143,14 +1589,19 @@ class _TabUsuarios(_BaseTab):
 
     # ---------------- datos ----------------
     def recargar(self) -> None:
-        usuarios = self._cargar_usuarios()
+        self.app.ocupado(True, "Cargando usuarios…")
+        try:
+            usuarios = self._cargar_usuarios()
+        finally:
+            self.app.ocupado(False)
         _limpiar_tree(self.tree)
-        for usuario in usuarios:
+        for indice, usuario in enumerate(usuarios):
             uid = str(usuario.get("id"))
             self.tree.insert(
                 "",
                 "end",
                 iid=uid,
+                tags=_tag_fila(indice),
                 values=(
                     f"@{usuario.get('username', '')}",
                     usuario.get("nombre") or "—",
@@ -1161,6 +1612,10 @@ class _TabUsuarios(_BaseTab):
                     _fmt_fecha(usuario.get("creado")),
                 ),
             )
+        _actualizar_vacio(
+            self.tree,
+            "No hay usuarios todavía.\nCrea el primero con el formulario de arriba.",
+        )
         self.lbl_total.configure(text=f"{len(usuarios)} usuario(s)")
         if self.seleccionado_id is not None and self.tree.exists(
             str(self.seleccionado_id)
@@ -1273,6 +1728,9 @@ class _TabUsuarios(_BaseTab):
         self.var_pass2.set("")
         self.var_coord.set(False)
         self.app.estado(f"Usuario @{username.strip().lower()} creado.")
+        self.app.mostrar_banner(
+            f"Usuario @{username.strip().lower()} creado.", "ok"
+        )
         self.recargar()
 
     def _accion_estado(self) -> None:
@@ -1297,6 +1755,11 @@ class _TabUsuarios(_BaseTab):
             f"@{usuario.get('username')} "
             f"{'activado' if nuevo else 'desactivado'}."
         )
+        self.app.mostrar_banner(
+            f"@{usuario.get('username')} "
+            f"{'activado' if nuevo else 'desactivado'}.",
+            "ok",
+        )
         self.recargar()
 
     def _accion_password(self) -> None:
@@ -1316,6 +1779,9 @@ class _TabUsuarios(_BaseTab):
         self.app.estado(
             "Contraseña actualizada. Recuerda revocar las sesiones si la "
             "cuenta estaba comprometida."
+        )
+        self.app.mostrar_banner(
+            f"Contraseña actualizada para @{usuario.get('username')}.", "ok"
         )
         self.recargar()
 
@@ -1337,6 +1803,9 @@ class _TabUsuarios(_BaseTab):
             return
         version = resultado.get("version")
         self.app.estado(f"Sesiones revocadas (token_version={version}).")
+        self.app.mostrar_banner(
+            f"Sesiones revocadas para @{usuario.get('username')}.", "ok"
+        )
         self.recargar()
 
     def _accion_coord(self) -> None:
@@ -1365,6 +1834,10 @@ class _TabUsuarios(_BaseTab):
                 else "ya no es coordinador."
             )
         )
+        self.app.mostrar_banner(
+            f"Permisos de coordinador actualizados para @{usuario.get('username')}.",
+            "ok",
+        )
         self.recargar()
 
     def _accion_eliminar(self) -> None:
@@ -1391,6 +1864,10 @@ class _TabUsuarios(_BaseTab):
             f"{resultado.get('config', 0)} config, "
             f"{resultado.get('eventos', 0)} evento(s))."
         )
+        self.app.mostrar_banner(
+            f"@{resultado.get('username') or usuario.get('username')} eliminado.",
+            "ok",
+        )
         self.recargar()
 
 
@@ -1415,23 +1892,42 @@ class _TabAsignar(_BaseTab):
         cabecera.pack(fill="x")
         fila = tk.Frame(cabecera, bg=theme.SUPERFICIE)
         fila.pack(fill="x")
+        style = ttk.Style(self)
+        try:
+            style.configure(
+                "Destacado.TCombobox",
+                font=(theme.FAMILIA_PREFERIDA, 11, "bold"),
+                padding=6,
+            )
+        except tk.TclError:
+            pass
         theme.etiqueta_campo(
             fila, "Usuario de MWX APP", color=theme.TEXTO
         ).pack(side="left", padx=(0, 8))
         self.var_usuario = tk.StringVar()
         self.combo_usuario = ttk.Combobox(
-            fila, textvariable=self.var_usuario, state="readonly", width=34
+            fila,
+            textvariable=self.var_usuario,
+            state="readonly",
+            width=34,
+            style="Destacado.TCombobox",
         )
         self.combo_usuario.pack(side="left")
         self.combo_usuario.bind(
             "<<ComboboxSelected>>", lambda _e: self._cargar_usuario()
         )
-        theme.boton_primario(
+        btn_cargar = theme.boton_primario(
             fila, "Cargar cuentas", self._cargar_usuario, padx=14, pady=8
-        ).pack(side="left", padx=(10, 0))
-        theme.boton_secundario(
+        )
+        btn_cargar.pack(side="left", padx=(10, 0))
+        _crear_tooltip(
+            btn_cargar, "Carga las cuentas disponibles y las ya asignadas"
+        )
+        btn_refrescar = theme.boton_secundario(
             fila, "Refrescar", self.recargar, padx=12, pady=8
-        ).pack(side="left", padx=(8, 0))
+        )
+        btn_refrescar.pack(side="left", padx=(8, 0))
+        _crear_tooltip(btn_refrescar, "Recarga la lista de usuarios y cuentas")
 
         filtros = tk.Frame(cabecera, bg=theme.SUPERFICIE)
         filtros.pack(fill="x", pady=(8, 0))
@@ -1578,15 +2074,19 @@ class _TabAsignar(_BaseTab):
                 return
             uid = int(usuario["id"])
             self._usuario_actual_id = uid
-        filas = self._api(
-            self.app.client.listar_cuentas,
-            busqueda=self.var_busqueda.get().strip(),
-            seccion=SECCIONES_ETIQUETA.get(self.var_seccion.get(), ""),
-            tier=TIER_OPCIONES.get(self.var_tier.get(), ""),
-            solo_con_sesion=bool(self.var_solo_sesion.get()),
-            mostrar_pausadas=bool(self.var_pausadas.get()),
-            incluir_ids=tuple(sorted(self._ids_guardados)),
-        )
+        self.app.ocupado(True, "Cargando cuentas…")
+        try:
+            filas = self._api(
+                self.app.client.listar_cuentas,
+                busqueda=self.var_busqueda.get().strip(),
+                seccion=SECCIONES_ETIQUETA.get(self.var_seccion.get(), ""),
+                tier=TIER_OPCIONES.get(self.var_tier.get(), ""),
+                solo_con_sesion=bool(self.var_solo_sesion.get()),
+                mostrar_pausadas=bool(self.var_pausadas.get()),
+                incluir_ids=tuple(sorted(self._ids_guardados)),
+            )
+        finally:
+            self.app.ocupado(False)
         if filas is None:
             return
         self._filas = {int(f["id"]): f for f in filas}
@@ -1597,15 +2097,20 @@ class _TabAsignar(_BaseTab):
         self._cargando_seleccion = True
         try:
             _limpiar_tree(self.tree)
-            for fila in sorted(
-                self._filas.values(),
-                key=lambda f: str(f.get("label") or f.get("usuario") or "").lower(),
+            for indice, fila in enumerate(
+                sorted(
+                    self._filas.values(),
+                    key=lambda f: str(
+                        f.get("label") or f.get("usuario") or ""
+                    ).lower(),
+                )
             ):
                 cid = int(fila["id"])
                 self.tree.insert(
                     "",
                     "end",
                     iid=str(cid),
+                    tags=_tag_fila(indice),
                     values=(
                         "✓" if cid in self._seleccion_ids else "",
                         f"@{fila.get('usuario', '')}",
@@ -1617,6 +2122,11 @@ class _TabAsignar(_BaseTab):
                         "Sí" if fila.get("activa", True) else "No",
                     ),
                 )
+            _actualizar_vacio(
+                self.tree,
+                "No hay cuentas con estos filtros.\n"
+                "Ajusta la búsqueda o pulsa «Aplicar filtros».",
+            )
             visibles = [
                 str(fid)
                 for fid in self._filas
@@ -1681,10 +2191,13 @@ class _TabAsignar(_BaseTab):
             )
         )
         texto = f"{total} cuenta(s) seleccionada(s)"
+        texto += f" · visibles: {len(self._filas)}"
         if detalle:
             texto += f" · secciones: {detalle}"
         self.lbl_resumen.configure(text=texto)
         avisos = []
+        if self._seleccion_ids != self._ids_guardados:
+            avisos.append("Cambios sin guardar")
         if sin_sesion:
             avisos.append(
                 "Sin sesión: " + ", ".join("@" + u for u in sin_sesion[:8])
@@ -1741,6 +2254,11 @@ class _TabAsignar(_BaseTab):
             f"Cuentas actualizadas para @{username}: "
             f"{resultado.get('total', len(ids))} cuenta(s)."
         )
+        self.app.mostrar_banner(
+            f"Cuentas actualizadas para @{username}: "
+            f"{resultado.get('total', len(ids))} cuenta(s).",
+            "ok",
+        )
 
     def _asignar_seccion(self) -> None:
         uid = self._usuario_actual_id
@@ -1757,6 +2275,11 @@ class _TabAsignar(_BaseTab):
             f"Se agregaron {resultado.get('agregadas', 0)} cuenta(s) de la "
             f"sección {resultado.get('seccion')}. "
             f"Total asignado: {resultado.get('total', 0)}."
+        )
+        self.app.mostrar_banner(
+            f"Se agregaron {resultado.get('agregadas', 0)} cuenta(s) de la "
+            f"sección {resultado.get('seccion')}.",
+            "ok",
         )
         self._cargar_usuario()
 
@@ -1786,11 +2309,22 @@ class _TabCampana(_BaseTab):
         fila.pack(fill="x")
         bloque_usuarios = tk.Frame(fila, bg=theme.SUPERFICIE)
         bloque_usuarios.pack(side="left", fill="x", expand=True)
-        theme.etiqueta_campo(
-            bloque_usuarios,
-            "Usuarios (Ctrl/Shift para seleccionar varios)",
-            color=theme.TEXTO,
-        ).pack(anchor="w")
+        fila_titulo_usuarios = tk.Frame(bloque_usuarios, bg=theme.SUPERFICIE)
+        fila_titulo_usuarios.pack(fill="x")
+        tk.Label(
+            fila_titulo_usuarios,
+            text="Origen y destinatarios",
+            bg=theme.SUPERFICIE,
+            fg=theme.TEXTO,
+            font=(theme.FAMILIA_PREFERIDA, 10, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            fila_titulo_usuarios,
+            text="  ·  La config se carga del primero y se aplica a todos los seleccionados (Ctrl/Shift)",
+            bg=theme.SUPERFICIE,
+            fg=theme.TEXTO_SEC,
+            font=(theme.FAMILIA_PREFERIDA, 9),
+        ).pack(side="left")
         self.lst_usuarios = tk.Listbox(
             bloque_usuarios,
             selectmode="extended",
@@ -1848,34 +2382,37 @@ class _TabCampana(_BaseTab):
         izq.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         izq.columnconfigure(0, weight=1)
 
+        theme.etiqueta_seccion(izq, "Configuración de origen").grid(
+            row=0, column=0, sticky="w", pady=(0, 6)
+        )
         theme.etiqueta_campo(
             izq, "Hashtags (separados por espacios o comas)", color=theme.TEXTO
-        ).grid(row=0, column=0, sticky="w")
+        ).grid(row=1, column=0, sticky="w")
         self.var_hashtags = tk.StringVar()
         theme.entrada(izq, self.var_hashtags, ancho=40).grid(
-            row=1, column=0, sticky="ew", pady=(2, 6)
+            row=2, column=0, sticky="ew", pady=(2, 6)
         )
         theme.etiqueta_campo(
             izq, "Contexto / tema manual", color=theme.TEXTO
-        ).grid(row=2, column=0, sticky="w")
+        ).grid(row=3, column=0, sticky="w")
         self.txt_contexto = _entrada_texto(izq, 2)
-        self.txt_contexto.grid(row=3, column=0, sticky="nsew", pady=(2, 6))
+        self.txt_contexto.grid(row=4, column=0, sticky="nsew", pady=(2, 6))
         theme.etiqueta_campo(
             izq, "Narrativa / trasfondo de noticias (invisible)", color=theme.TEXTO
-        ).grid(row=4, column=0, sticky="w")
+        ).grid(row=5, column=0, sticky="w")
         self.txt_narrativa = _entrada_texto(izq, 2)
-        self.txt_narrativa.grid(row=5, column=0, sticky="nsew", pady=(2, 6))
+        self.txt_narrativa.grid(row=6, column=0, sticky="nsew", pady=(2, 6))
         theme.etiqueta_campo(
             izq, "URLs ancla (una por línea)", color=theme.TEXTO
-        ).grid(row=6, column=0, sticky="w")
+        ).grid(row=7, column=0, sticky="w")
         self.txt_urls = _entrada_texto(izq, 3)
-        self.txt_urls.grid(row=7, column=0, sticky="nsew", pady=(2, 6))
+        self.txt_urls.grid(row=8, column=0, sticky="nsew", pady=(2, 6))
         theme.etiqueta_campo(
             izq, "Texto base de la cita", color=theme.TEXTO
-        ).grid(row=8, column=0, sticky="w")
+        ).grid(row=9, column=0, sticky="w")
         self.txt_texto_base = _entrada_texto(izq, 2)
-        self.txt_texto_base.grid(row=9, column=0, sticky="nsew", pady=(2, 0))
-        for fila_texto in (3, 5, 7, 9):
+        self.txt_texto_base.grid(row=10, column=0, sticky="nsew", pady=(2, 0))
+        for fila_texto in (4, 6, 8, 10):
             izq.rowconfigure(fila_texto, weight=1)
 
         der = theme.tarjeta(cuerpo, padx=14, pady=12)
@@ -1884,21 +2421,44 @@ class _TabCampana(_BaseTab):
 
         pie = tk.Frame(der, bg=theme.SUPERFICIE)
         pie.pack(side="bottom", fill="x", pady=(8, 0))
+        fila_guardar = tk.Frame(pie, bg=theme.SUPERFICIE)
+        fila_guardar.pack(fill="x")
         self.btn_guardar = theme.boton_primario(
-            pie, "Guardar configuración", self._guardar, padx=16, pady=9
+            fila_guardar, "Guardar configuración", self._guardar, padx=16, pady=9
         )
-        self.btn_guardar.pack(fill="x")
+        self.btn_guardar.pack(side="left", fill="x", expand=True)
+        self.btn_toggle_preview = theme.boton_secundario(
+            fila_guardar,
+            "Ver resumen",
+            self._alternar_preview_cfg,
+            padx=10,
+            pady=9,
+        )
+        self.btn_toggle_preview.pack(side="left", padx=(6, 0))
+        self._preview_cfg_visible = False
+        self._marco_preview_cfg = tk.Frame(pie, bg=theme.SUPERFICIE)
         self.lbl_preview_cfg = theme.etiqueta_campo(
-            pie, "", color=theme.TEXTO_SEC, justify="left", wraplength=360
+            self._marco_preview_cfg,
+            "",
+            color=theme.TEXTO_SEC,
+            justify="left",
+            wraplength=360,
         )
-        self.lbl_preview_cfg.pack(anchor="w", pady=(6, 0))
+        self.lbl_preview_cfg.pack(anchor="w", fill="x")
 
         self.mini = ttk.Notebook(der)
         self.mini.pack(fill="both", expand=True)
-        tab_top = tk.Frame(self.mini, bg=theme.SUPERFICIE)
-        tab_rep = tk.Frame(self.mini, bg=theme.SUPERFICIE)
-        self.mini.add(tab_top, text="Topes e imágenes")
-        self.mini.add(tab_rep, text="Reparto de acciones")
+        cont_top, self.lienzo_top, interior_top = _panel_desplazable(self.mini)
+        cont_rep, self.lienzo_rep, interior_rep = _panel_desplazable(self.mini)
+        cont_flota, self.lienzo_flota, self.marco_flota = _panel_desplazable(
+            self.mini
+        )
+        tab_top = interior_top
+        tab_rep = interior_rep
+        tab_flota = self.marco_flota
+        self.mini.add(cont_top, text="Topes e imágenes")
+        self.mini.add(cont_rep, text="Reparto de acciones")
+        self.mini.add(cont_flota, text="Flota local")
 
         # ---- Sub-pestana: topes e imagenes ----
         topes = tk.Frame(tab_top, bg=theme.SUPERFICIE)
@@ -1987,14 +2547,34 @@ class _TabCampana(_BaseTab):
             fila_modo, "Modo de reparto", color=theme.TEXTO
         ).pack(side="left", padx=(0, 8))
         self.var_modo_reparto = tk.StringVar(value="Números")
-        self.combo_modo = ttk.Combobox(
-            fila_modo,
-            textvariable=self.var_modo_reparto,
-            state="readonly",
-            values=["Números", "Porcentaje"],
-            width=12,
-        )
-        self.combo_modo.pack(side="left")
+        self._botones_modo: dict = {}
+        for etiqueta_modo in ("Números", "Porcentaje"):
+            boton_modo = tk.Radiobutton(
+                fila_modo,
+                text=etiqueta_modo,
+                value=etiqueta_modo,
+                variable=self.var_modo_reparto,
+                command=self._al_cambiar_reparto,
+                indicatoron=False,
+                width=11,
+                bg=theme.SUPERFICIE_ALT,
+                fg=theme.TEXTO,
+                activebackground=theme.BORDE,
+                activeforeground=theme.TEXTO,
+                selectcolor=theme.SELECCION,
+                relief="flat",
+                bd=0,
+                highlightthickness=1,
+                highlightbackground=theme.BORDE,
+                highlightcolor=theme.FOCO,
+                takefocus=True,
+                cursor="hand2",
+                font=(theme.FAMILIA_PREFERIDA, 9, "bold"),
+                padx=8,
+                pady=5,
+            )
+            boton_modo.pack(side="left", padx=(0, 4))
+            self._botones_modo[etiqueta_modo] = boton_modo
 
         self.var_rep_posts = tk.StringVar(value="0")
         self.var_rep_cita = tk.StringVar(value="0")
@@ -2006,8 +2586,10 @@ class _TabCampana(_BaseTab):
 
         grid_rep = tk.Frame(tab_rep, bg=theme.SUPERFICIE)
         grid_rep.pack(fill="x")
+        grid_rep.columnconfigure(0, weight=1, uniform="rep")
+        grid_rep.columnconfigure(1, weight=1, uniform="rep")
         campos_rep = [
-            ("Posts", self.var_rep_posts, 0, 0),
+            ("Posts con hashtag", self.var_rep_posts, 0, 0),
             ("RT con cita", self.var_rep_cita, 0, 1),
             ("RT simple", self.var_rep_rt, 1, 0),
             ("Comentarios", self.var_rep_comentario, 1, 1),
@@ -2016,18 +2598,18 @@ class _TabCampana(_BaseTab):
         for titulo, variable, fila_g, col_g in campos_rep:
             cont = tk.Frame(grid_rep, bg=theme.SUPERFICIE)
             cont.grid(
-                row=fila_g, column=col_g, sticky="w", padx=(0, 14), pady=(0, 4)
+                row=fila_g, column=col_g, sticky="ew", padx=(0, 14), pady=(0, 4)
             )
             theme.etiqueta_campo(cont, titulo).pack(anchor="w")
             _spin(cont, variable, 0, 100, ancho=7).pack(anchor="w", pady=(2, 0))
         cont_img = tk.Frame(grid_rep, bg=theme.SUPERFICIE)
-        cont_img.grid(row=2, column=1, sticky="w", pady=(0, 4))
+        cont_img.grid(row=2, column=1, sticky="ew", pady=(0, 4))
         theme.etiqueta_campo(cont_img, "Posts con imagen (número)").pack(anchor="w")
         theme.entrada(cont_img, self.var_rep_img_num, ancho=8).pack(
             anchor="w", pady=(2, 0)
         )
         cont_prob = tk.Frame(grid_rep, bg=theme.SUPERFICIE)
-        cont_prob.grid(row=3, column=0, sticky="w", pady=(0, 4))
+        cont_prob.grid(row=3, column=0, sticky="ew", pady=(0, 4))
         theme.etiqueta_campo(cont_prob, "% de posts con imagen").pack(anchor="w")
         _spin(cont_prob, self.var_rep_prob_img, 0, 100, ancho=7).pack(
             anchor="w", pady=(2, 0)
@@ -2047,6 +2629,91 @@ class _TabCampana(_BaseTab):
             justify="left",
         ).pack(anchor="w", pady=(0, 4))
 
+        # ---- Sub-pestana: flota local (seccion + opciones del ejecutable) ----
+        theme.etiqueta_seccion(tab_flota, "Flota local por sección").pack(
+            anchor="w", pady=(8, 2)
+        )
+        theme.etiqueta_campo(
+            tab_flota,
+            "Si no marcas secciones se usa el modo histórico Tier 1. "
+            "Marca una o varias secciones para activar toda esa flota local.",
+            color=theme.TEXTO_SEC,
+            wraplength=360,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 6))
+        self.var_secciones: dict = {}
+        bloque_sec = tk.Frame(tab_flota, bg=theme.SUPERFICIE)
+        bloque_sec.pack(fill="x")
+        for indice, (clave, nombre) in enumerate(SECCIONES.items()):
+            var_sec = tk.BooleanVar(value=False)
+            self.var_secciones[clave] = var_sec
+            _check(
+                bloque_sec,
+                f"{clave} — {nombre}",
+                var_sec,
+                comando=self._al_cambiar_reparto,
+            ).grid(
+                row=indice // 2,
+                column=indice % 2,
+                sticky="w",
+                padx=(0, 14),
+                pady=(0, 2),
+            )
+
+        self.var_usar_proxy = tk.BooleanVar(value=False)
+        self.var_capturar_url = tk.BooleanVar(value=True)
+        self.var_dar_like = tk.BooleanVar(value=False)
+        self.var_permitir_pausadas = tk.BooleanVar(value=False)
+        self.var_proxies_pais = tk.StringVar(value="mexico")
+        self.var_esperar_captcha = tk.StringVar(value="0")
+
+        opciones_flota = tk.Frame(tab_flota, bg=theme.SUPERFICIE)
+        opciones_flota.pack(fill="x", pady=(8, 0))
+        _check(
+            opciones_flota,
+            "Usar proxies del país",
+            self.var_usar_proxy,
+            comando=self._al_cambiar_reparto,
+        ).pack(anchor="w")
+        fila_pais = tk.Frame(opciones_flota, bg=theme.SUPERFICIE)
+        fila_pais.pack(fill="x", pady=(2, 4))
+        theme.etiqueta_campo(fila_pais, "País de proxies").pack(side="left")
+        entrada_pais = theme.entrada(
+            fila_pais, self.var_proxies_pais, ancho=12
+        )
+        entrada_pais.pack(side="left", padx=(8, 0))
+        _crear_tooltip(
+            entrada_pais,
+            "Archivo de proxies por país (p. ej. mexico, usa, espana)",
+        )
+        _check(
+            opciones_flota,
+            "Capturar enlace de cada publicación",
+            self.var_capturar_url,
+            comando=self._al_cambiar_reparto,
+        ).pack(anchor="w")
+        _check(
+            opciones_flota,
+            "Dar like al tweet ancla (citas, RT y comentarios)",
+            self.var_dar_like,
+            comando=self._al_cambiar_reparto,
+        ).pack(anchor="w")
+        _check(
+            opciones_flota,
+            "Incluir cuentas pausadas (mantenimiento leve)",
+            self.var_permitir_pausadas,
+            comando=self._al_cambiar_reparto,
+        ).pack(anchor="w")
+        fila_captcha = tk.Frame(opciones_flota, bg=theme.SUPERFICIE)
+        fila_captcha.pack(fill="x", pady=(4, 0))
+        theme.etiqueta_campo(
+            fila_captcha, "Esperar captcha manual (s)"
+        ).pack(side="left")
+        self.spin_esperar_captcha = _spin(
+            fila_captcha, self.var_esperar_captcha, 0, 900, ancho=6
+        )
+        self.spin_esperar_captcha.pack(side="left", padx=(8, 0))
+
         for variable in (
             self.var_modo_reparto,
             self.var_rep_posts,
@@ -2056,13 +2723,33 @@ class _TabCampana(_BaseTab):
             self.var_rep_like,
             self.var_rep_img_num,
             self.var_rep_prob_img,
+            self.var_usar_proxy,
+            self.var_capturar_url,
+            self.var_dar_like,
+            self.var_permitir_pausadas,
+            self.var_proxies_pais,
+            self.var_esperar_captcha,
         ):
             variable.trace_add("write", lambda *_a: self._al_cambiar_reparto())
-        self.combo_modo.bind(
-            "<<ComboboxSelected>>", lambda _e: self._al_cambiar_reparto()
-        )
+        for variable in self.var_secciones.values():
+            variable.trace_add("write", lambda *_a: self._al_cambiar_reparto())
         self._actualizar_suma_reparto()
         self._actualizar_preview()
+        _vincular_rueda_panel(interior_top, self.lienzo_top)
+        _vincular_rueda_panel(interior_rep, self.lienzo_rep)
+        _vincular_rueda_panel(self.marco_flota, self.lienzo_flota)
+
+    def _alternar_preview_cfg(self) -> None:
+        self._preview_cfg_visible = not bool(self._preview_cfg_visible)
+        try:
+            if self._preview_cfg_visible:
+                self._marco_preview_cfg.pack(fill="x", pady=(6, 0))
+                self.btn_toggle_preview.configure(text="Ocultar resumen")
+            else:
+                self._marco_preview_cfg.pack_forget()
+                self.btn_toggle_preview.configure(text="Ver resumen")
+        except tk.TclError:
+            pass
 
     # ---------------- datos ----------------
     def _usernames_seleccionados(self) -> set:
@@ -2138,7 +2825,11 @@ class _TabCampana(_BaseTab):
             nombres = ", ".join(
                 "@" + str(u.get("username") or "") for u in seleccionados[:6]
             )
-            texto = f"{len(seleccionados)} usuario(s): {nombres}"
+            if len(seleccionados) > 6:
+                nombres += f" … (+{len(seleccionados) - 6})"
+            texto = (
+                f"Destinatarios: {len(seleccionados)} usuario(s) · {nombres}"
+            )
             if self._origen_config_uid is not None:
                 origen = next(
                     (
@@ -2151,6 +2842,11 @@ class _TabCampana(_BaseTab):
                 if origen is None:
                     texto += (
                         " · la config cargada se aplicará a los seleccionados"
+                    )
+                elif len(seleccionados) > 1:
+                    texto += (
+                        f" · origen: @{origen.get('username')} "
+                        f"(se copiará a los demás)"
                     )
         try:
             etiqueta.configure(text=texto)
@@ -2227,6 +2923,33 @@ class _TabCampana(_BaseTab):
         self.var_rep_prob_img.set(
             str(datos.get("probabilidad_imagen", 100))
         )
+        secciones_val = datos.get("secciones") or []
+        if isinstance(secciones_val, (list, tuple, set)):
+            claves_sec = {
+                str(item).strip().upper() for item in secciones_val
+            }
+        else:
+            claves_sec = set(
+                re.findall(r"[A-Za-z]+", str(secciones_val).upper())
+            )
+        for clave, var_sec in self.var_secciones.items():
+            var_sec.set(clave in claves_sec)
+        self.var_usar_proxy.set(bool(datos.get("usar_proxy", False)))
+        self.var_proxies_pais.set(
+            str(datos.get("proxies_pais") or "mexico").strip().lower()
+            or "mexico"
+        )
+        capturar = datos.get("capturar_url", True)
+        self.var_capturar_url.set(
+            True if capturar is None else bool(capturar)
+        )
+        self.var_dar_like.set(bool(datos.get("dar_like", False)))
+        self.var_permitir_pausadas.set(
+            bool(datos.get("permitir_pausadas", False))
+        )
+        captcha_seg = datos.get("esperar_captcha_seg", 0)
+        captcha_seg = 0 if captcha_seg is None else _entero(captcha_seg, 0)
+        self.var_esperar_captcha.set(str(max(0, min(900, captcha_seg))))
         self._imagenes = list(datos.get("imagenes") or [])
         self._refrescar_lista_imagenes()
         self._actualizar_suma_reparto()
@@ -2246,8 +2969,73 @@ class _TabCampana(_BaseTab):
             pass
 
     def _al_cambiar_reparto(self) -> None:
+        self._estilizar_modo_reparto()
         self._actualizar_suma_reparto()
         self._actualizar_preview()
+
+    def _estilizar_modo_reparto(self) -> None:
+        botones = getattr(self, "_botones_modo", None) or {}
+        if not botones:
+            return
+        try:
+            actual = self.var_modo_reparto.get()
+        except tk.TclError:
+            return
+        for etiqueta_modo, boton in botones.items():
+            try:
+                if etiqueta_modo == actual:
+                    boton.configure(
+                        bg=theme.SELECCION,
+                        fg=theme.ACENTO,
+                        highlightbackground=theme.ACENTO,
+                    )
+                else:
+                    boton.configure(
+                        bg=theme.SUPERFICIE_ALT,
+                        fg=theme.TEXTO,
+                        highlightbackground=theme.BORDE,
+                    )
+            except tk.TclError:
+                pass
+
+    def _vista_previa_reparto(self, modo: str, total: int) -> str:
+        """Reparto proporcional legible de las acciones por cuenta."""
+        try:
+            acciones = max(1, min(49, _entero(self.var_acciones.get(), 10)))
+        except (TypeError, ValueError):
+            acciones = 10
+        roles = (
+            ("posts", self.var_rep_posts),
+            ("citas", self.var_rep_cita),
+            ("RT", self.var_rep_rt),
+            ("comentarios", self.var_rep_comentario),
+            ("likes", self.var_rep_like),
+        )
+        if total <= 0:
+            return ""
+        partes = []
+        for nombre, variable in roles:
+            valor = max(0, _entero(variable.get(), 0))
+            if valor <= 0:
+                continue
+            if modo == "porcentaje":
+                pct = valor * 100.0 / total
+                aprox = acciones * valor / total
+                aprox_txt = (
+                    f"{aprox:.0f}" if abs(aprox - round(aprox)) < 0.05
+                    else f"{aprox:.1f}"
+                )
+                partes.append(f"{nombre} {pct:.0f}% ≈ {aprox_txt}")
+            else:
+                partes.append(f"{nombre} {valor}")
+        if not partes:
+            return ""
+        prefijo = (
+            f"De {acciones} acciones por cuenta: "
+            if modo == "porcentaje"
+            else "Por cuenta: "
+        )
+        return prefijo + ", ".join(partes)
 
     def _actualizar_suma_reparto(self) -> None:
         etiqueta = getattr(self, "lbl_suma_rep", None)
@@ -2287,6 +3075,16 @@ class _TabCampana(_BaseTab):
                 else "Sin reparto: se usan «Acciones por cuenta» alternando roles."
             )
             color = theme.TEXTO_SEC
+        preview = self._vista_previa_reparto(modo, total)
+        if preview:
+            texto = f"{texto}\n{preview}"
+        if modo == "numero" and total > 0:
+            img_txt = self.var_rep_img_num.get().strip()
+            if img_txt:
+                texto += (
+                    f"\nPosts con imagen: "
+                    f"{max(0, min(49, _entero(img_txt, 0)))} por cuenta."
+                )
         try:
             etiqueta.configure(text=texto, fg=color)
         except tk.TclError:
@@ -2346,6 +3144,32 @@ class _TabCampana(_BaseTab):
             f"URLs ancla: {len(urls)}",
             f"Puede ajustar valores: {'sí' if self.var_ajustes.get() else 'no'}",
         ]
+        secciones_sel = [
+            f"{clave} — {SECCIONES[clave]}"
+            for clave in ("CI", "IP", "LIB", "JUS")
+            if self.var_secciones[clave].get()
+        ]
+        pais_proxy = self.var_proxies_pais.get().strip().lower() or "mexico"
+        lineas.append(
+            "Flota local: "
+            + (
+                ", ".join(secciones_sel)
+                if secciones_sel
+                else "Tier 1 (modo histórico)"
+            )
+        )
+        lineas.append(
+            "Conexión: "
+            + (f"proxies {pais_proxy}" if self.var_usar_proxy.get() else "sin proxy")
+            + f" · capturar enlace: {'sí' if self.var_capturar_url.get() else 'no'}"
+        )
+        lineas.append(
+            f"Interacción: like al ancla "
+            f"{'sí' if self.var_dar_like.get() else 'no'} · pausadas "
+            f"{'incluidas' if self.var_permitir_pausadas.get() else 'excluidas'}"
+            f" · espera captcha "
+            f"{max(0, min(900, _entero(self.var_esperar_captcha.get(), 0)))} s"
+        )
         avisos = []
         if not hashtags:
             avisos.append("Sin hashtags: no podrá publicar posts con hashtag.")
@@ -2356,6 +3180,10 @@ class _TabCampana(_BaseTab):
         if self._cuentas_asignadas == 0:
             avisos.append(
                 "Sin cuentas asignadas: el ejecutable no abrirá navegador."
+            )
+        if self.var_usar_proxy.get() and not self.var_proxies_pais.get().strip():
+            avisos.append(
+                "Proxies activados sin país: escribe p. ej. mexico."
             )
         texto = "\n".join(lineas + ([""] + avisos if avisos else []))
         try:
@@ -2411,7 +3239,41 @@ class _TabCampana(_BaseTab):
             "conteo_por_rol": conteo,
             "imagenes_por_cuenta": imagenes_por_cuenta,
             "probabilidad_imagen": _int(self.var_rep_prob_img, 100, 0, 100),
+            "secciones": [
+                clave
+                for clave in ("CI", "IP", "LIB", "JUS")
+                if bool(self.var_secciones[clave].get())
+            ],
+            "usar_proxy": bool(self.var_usar_proxy.get()),
+            "proxies_pais": (
+                self.var_proxies_pais.get().strip().lower() or "mexico"
+            )[:20],
+            "capturar_url": bool(self.var_capturar_url.get()),
+            "dar_like": bool(self.var_dar_like.get()),
+            "permitir_pausadas": bool(self.var_permitir_pausadas.get()),
+            "esperar_captcha_seg": _int(
+                self.var_esperar_captcha, 0, 0, 900
+            ),
         }
+
+    def _nombre_usuario_por_uid(self, uid) -> str:
+        try:
+            objetivo = int(uid)
+        except (TypeError, ValueError):
+            return ""
+        for usuario in self._usuarios:
+            try:
+                if int(usuario.get("id") or 0) == objetivo:
+                    return str(usuario.get("username") or "")
+            except (TypeError, ValueError):
+                continue
+        for usuario in self._seleccionados():
+            try:
+                if int(usuario.get("id") or 0) == objetivo:
+                    return str(usuario.get("username") or "")
+            except (TypeError, ValueError):
+                continue
+        return ""
 
     def _guardar(self) -> None:
         if self._guardando:
@@ -2443,8 +3305,39 @@ class _TabCampana(_BaseTab):
             self.app.estado(
                 f"Configuración guardada para @{destinos_info[0][1]}."
             )
+            self.app.mostrar_banner(
+                f"Cambios guardados para @{destinos_info[0][1]}.", "ok"
+            )
             self._actualizar_info_seleccion()
             return
+        hay_copia = any(int(uid_destino) != origen_uid for uid_destino, _ in destinos_info)
+        if hay_copia:
+            origen_nombre = (
+                self._nombre_usuario_por_uid(origen_uid)
+                or f"usuario {origen_uid}"
+            )
+            nombres = ", ".join(
+                f"@{username}" for _uid, username in destinos_info[:8]
+            )
+            if len(destinos_info) > 8:
+                nombres += f" … (+{len(destinos_info) - 8})"
+            if self._imagenes:
+                aviso_img = (
+                    f"Se reemplazarán las imágenes de los demás usuarios por "
+                    f"las {len(self._imagenes)} imagen(es) de @{origen_nombre}."
+                )
+            else:
+                aviso_img = "Los demás usuarios conservan sus imágenes actuales."
+            detalle = (
+                f"¿Aplicar la configuración de @{origen_nombre} a "
+                f"{len(destinos_info)} usuario(s)?\n\n"
+                f"Origen: @{origen_nombre}\n"
+                f"Destinatarios: {nombres}\n\n{aviso_img}"
+            )
+            if not messagebox.askyesno(
+                APP_NOMBRE, detalle, parent=self.app.root
+            ):
+                return
         self._guardando = True
         try:
             self.btn_guardar.configure(state="disabled")
@@ -2452,6 +3345,11 @@ class _TabCampana(_BaseTab):
             pass
         self.app.estado(
             f"Aplicando campaña a {len(destinos_info)} usuario(s)…"
+        )
+        self.app.mostrar_banner(
+            f"Aplicando campaña a {len(destinos_info)} usuario(s)…",
+            "info",
+            persistente=True,
         )
         origen_uid = int(origen_uid)
         destinos_info = list(destinos_info)
@@ -2471,36 +3369,101 @@ class _TabCampana(_BaseTab):
         token = self.app.token
         aplicados = 0
         avisos: list = []
+        origen_uid = int(origen_uid)
+        imagen_origen = list(imagen_origen or [])
+        hay_otros = any(
+            int(uid_destino) != origen_uid
+            for uid_destino, _username in destinos_info
+        )
+        # 1) Descargar y validar TODAS las imagenes del origen antes de tocar
+        #    las imagenes actuales de cualquier destino.
+        contenidos_img: dict = {}
+        imagenes_validas = True
+        if imagen_origen and hay_otros:
+            for nombre_img in imagen_origen:
+                try:
+                    contenido = cliente.descargar_imagen(
+                        token, origen_uid, nombre_img
+                    )
+                except Exception:
+                    contenido = b""
+                if not contenido:
+                    imagenes_validas = False
+                    avisos.append(
+                        f"La imagen de origen '{nombre_img}' está vacía o no "
+                        "se pudo descargar; se conservan las imágenes "
+                        "actuales de los destinos."
+                    )
+                    break
+                if len(contenido) > MAX_BYTES_IMAGEN:
+                    imagenes_validas = False
+                    avisos.append(
+                        f"La imagen de origen '{nombre_img}' supera el límite "
+                        "de tamaño; se conservan las imágenes actuales de los "
+                        "destinos."
+                    )
+                    break
+                contenidos_img[nombre_img] = contenido
         for uid_destino, username in destinos_info:
             datos_destino = dict(datos)
-            if int(uid_destino) == int(origen_uid):
+            if int(uid_destino) == origen_uid:
                 datos_destino["imagenes"] = list(imagen_origen)
             else:
-                config_destino = cliente.obtener_config(token, uid_destino)
-                if imagen_origen:
-                    for nombre_viejo in list(
-                        config_destino.get("imagenes") or []
-                    ):
-                        cliente.eliminar_imagen(token, uid_destino, nombre_viejo)
+                config_destino = cliente.obtener_config(token, uid_destino) or {}
+                imagenes_viejas = list(config_destino.get("imagenes") or [])
+                if imagen_origen and imagenes_validas:
+                    nuevas = set(imagen_origen)
+                    subidas: list = []
+                    subida_ok = True
                     for nombre_img in imagen_origen:
-                        contenido = cliente.descargar_imagen(
-                            token, origen_uid, nombre_img
-                        )
+                        contenido = contenidos_img.get(nombre_img)
                         if not contenido:
-                            avisos.append(
-                                f"@{username}: la imagen '{nombre_img}' está vacía."
+                            subida_ok = False
+                            break
+                        try:
+                            res_img = cliente.subir_imagen(
+                                token, uid_destino, nombre_img, contenido
                             )
-                            continue
-                        res_img = cliente.subir_imagen(
-                            token, uid_destino, nombre_img, contenido
-                        )
+                        except Exception as error:
+                            subida_ok = False
+                            avisos.append(
+                                f"@{username}: no se pudo subir '{nombre_img}' "
+                                f"({error}); se conservan sus imágenes actuales."
+                            )
+                            break
+                        if res_img is None:
+                            subida_ok = False
+                            avisos.append(
+                                f"@{username}: no se pudo subir '{nombre_img}'; "
+                                "se conservan sus imágenes actuales."
+                            )
+                            break
                         for aviso in (res_img or {}).get("errores") or []:
+                            subida_ok = False
                             avisos.append(f"@{username}: {aviso}")
-                    datos_destino["imagenes"] = list(imagen_origen)
+                        subidas.append(nombre_img)
+                    if not subida_ok:
+                        for nombre_nuevo in subidas:
+                            if nombre_nuevo not in imagenes_viejas:
+                                try:
+                                    cliente.eliminar_imagen(
+                                        token, uid_destino, nombre_nuevo
+                                    )
+                                except Exception:
+                                    pass
+                        datos_destino["imagenes"] = list(imagenes_viejas)
+                    else:
+                        for nombre_viejo in imagenes_viejas:
+                            if nombre_viejo not in nuevas:
+                                try:
+                                    cliente.eliminar_imagen(
+                                        token, uid_destino, nombre_viejo
+                                    )
+                                except Exception:
+                                    pass
+                        datos_destino["imagenes"] = list(imagen_origen)
                 else:
-                    datos_destino["imagenes"] = list(
-                        config_destino.get("imagenes") or []
-                    )
+                    datos_destino["imagenes"] = list(imagenes_viejas)
             resultado = cliente.guardar_config(
                 token, uid_destino, datos_destino
             )
@@ -2525,11 +3488,31 @@ class _TabCampana(_BaseTab):
             self.app.estado("No se pudo guardar la configuración.", error=True)
             return
         avisos = resultado.get("avisos") or []
+        aplicados = int(resultado.get("aplicados", 0) or 0)
+        total = int(resultado.get("total", 0) or 0)
         self.app.estado(
             f"Campaña aplicada a {resultado.get('aplicados', 0)} de "
             f"{resultado.get('total', 0)} usuario(s)."
             + (f" Avisos: {len(avisos)}" if avisos else "")
         )
+        if aplicados >= total and not avisos:
+            self.app.mostrar_banner(
+                f"Cambios guardados en {aplicados} usuario(s).", "ok"
+            )
+        elif aplicados >= total:
+            self.app.mostrar_banner(
+                f"Cambios guardados en {aplicados} usuario(s) · "
+                f"avisos: {len(avisos)}. Revisa el detalle.",
+                "aviso",
+                persistente=True,
+            )
+        else:
+            self.app.mostrar_banner(
+                f"Se aplicaron {aplicados} de {total} cambios · "
+                "revisa los avisos.",
+                "aviso",
+                persistente=True,
+            )
         if avisos:
             messagebox.showwarning(
                 APP_NOMBRE,
@@ -2701,28 +3684,63 @@ class _TabActividad(_BaseTab):
         filtros.pack(fill="x")
         fila = tk.Frame(filtros, bg=theme.SUPERFICIE)
         fila.pack(fill="x")
-        theme.etiqueta_campo(fila, "Usuario").pack(side="left", padx=(0, 6))
+        theme.etiqueta_campo(
+            fila, "Usuario", color=theme.TEXTO
+        ).pack(side="left", padx=(0, 6))
         self.var_usuario = tk.StringVar(value="Todos")
         self.combo_usuario = ttk.Combobox(
             fila, textvariable=self.var_usuario, state="readonly", width=28
         )
         self.combo_usuario.pack(side="left", padx=(0, 12))
-        theme.etiqueta_campo(fila, "Tipo").pack(side="left", padx=(0, 6))
+        theme.etiqueta_campo(
+            fila, "Tipo", color=theme.TEXTO
+        ).pack(side="left", padx=(0, 6))
         self.var_tipo = tk.StringVar(value="Todos")
         self.combo_tipo = ttk.Combobox(
             fila, textvariable=self.var_tipo, state="readonly", width=22
         )
         self.combo_tipo.pack(side="left", padx=(0, 12))
-        theme.boton_secundario(
+        theme.boton_primario(
             fila, "Filtrar", self._cargar_eventos, padx=12, pady=7
         ).pack(side="left")
         theme.boton_secundario(
             fila, "Refrescar", self.recargar, padx=12, pady=7
         ).pack(side="left", padx=(8, 0))
 
-        acciones = theme.tarjeta(contenido)
-        acciones.pack(side="bottom", fill="x", pady=(8, 0))
-        fila_url = tk.Frame(acciones, bg=theme.SUPERFICIE)
+        # Zona de peligro separada del resto de acciones.
+        peligro = tk.Frame(
+            contenido,
+            bg=theme.SUPERFICIE,
+            highlightbackground=theme.PELIGRO,
+            highlightthickness=1,
+            padx=14,
+            pady=10,
+        )
+        peligro.pack(side="bottom", fill="x", pady=(8, 0))
+        fila_titulo_p = tk.Frame(peligro, bg=theme.SUPERFICIE)
+        fila_titulo_p.pack(fill="x")
+        tk.Label(
+            fila_titulo_p,
+            text="Zona de peligro",
+            bg=theme.SUPERFICIE,
+            fg=theme.PELIGRO,
+            font=(theme.FAMILIA_PREFERIDA, 10, "bold"),
+        ).pack(side="left")
+        theme.etiqueta_campo(
+            fila_titulo_p,
+            "Invalida los tokens de todos los usuarios (deberán entrar de nuevo).",
+            color=theme.TEXTO_SEC,
+        ).pack(side="left", padx=(10, 0))
+        fila_acc = tk.Frame(peligro, bg=theme.SUPERFICIE)
+        fila_acc.pack(fill="x", pady=(6, 0))
+        theme.boton_peligro(
+            fila_acc, "Revocar TODAS las sesiones", self._revocar_todas,
+            padx=14, pady=8,
+        ).pack(side="left")
+
+        conexion = theme.tarjeta(contenido, padx=14, pady=10)
+        conexion.pack(side="bottom", fill="x", pady=(8, 0))
+        fila_url = tk.Frame(conexion, bg=theme.SUPERFICIE)
         fila_url.pack(fill="x")
         theme.etiqueta_campo(
             fila_url, "URL del API", color=theme.TEXTO
@@ -2731,18 +3749,6 @@ class _TabActividad(_BaseTab):
         entrada_url = theme.entrada(fila_url, self.var_url, ancho=54)
         entrada_url.configure(state="disabled")
         entrada_url.pack(side="left", fill="x", expand=True)
-
-        fila_acc = tk.Frame(acciones, bg=theme.SUPERFICIE)
-        fila_acc.pack(fill="x", pady=(8, 0))
-        theme.boton_peligro(
-            fila_acc, "Revocar TODAS las sesiones", self._revocar_todas,
-            padx=14, pady=8,
-        ).pack(side="left")
-        theme.etiqueta_campo(
-            fila_acc,
-            "Invalida los tokens de todos los usuarios (deberán entrar de nuevo).",
-            color=theme.TEXTO_SEC,
-        ).pack(side="left", padx=(12, 0))
 
         self.tree = _tabla(
             contenido,
@@ -2756,42 +3762,53 @@ class _TabActividad(_BaseTab):
         )
 
     def recargar(self) -> None:
-        usuarios = self._cargar_usuarios()
-        self._map_usuarios = {"Todos": None}
-        etiquetas = ["Todos"]
-        for usuario in usuarios:
-            etiqueta = _etiqueta_usuario(usuario)
-            etiquetas.append(etiqueta)
-            self._map_usuarios[etiqueta] = int(usuario["id"])
-        actual = self.var_usuario.get()
+        self.app.ocupado(True, "Cargando eventos…")
         try:
-            self.combo_usuario.configure(values=etiquetas)
-            self.var_usuario.set(actual if actual in etiquetas else "Todos")
-        except tk.TclError:
-            pass
-        tipos = self._api(self.app.client.tipos_evento) or []
-        opciones_tipo = ["Todos"] + [str(t) for t in tipos]
-        actual_tipo = self.var_tipo.get()
-        try:
-            self.combo_tipo.configure(values=opciones_tipo)
-            self.var_tipo.set(actual_tipo if actual_tipo in opciones_tipo else "Todos")
-        except tk.TclError:
-            pass
+            usuarios = self._cargar_usuarios()
+            self._map_usuarios = {"Todos": None}
+            etiquetas = ["Todos"]
+            for usuario in usuarios:
+                etiqueta = _etiqueta_usuario(usuario)
+                etiquetas.append(etiqueta)
+                self._map_usuarios[etiqueta] = int(usuario["id"])
+            actual = self.var_usuario.get()
+            try:
+                self.combo_usuario.configure(values=etiquetas)
+                self.var_usuario.set(actual if actual in etiquetas else "Todos")
+            except tk.TclError:
+                pass
+            tipos = self._api(self.app.client.tipos_evento) or []
+            opciones_tipo = ["Todos"] + [str(t) for t in tipos]
+            actual_tipo = self.var_tipo.get()
+            try:
+                self.combo_tipo.configure(values=opciones_tipo)
+                self.var_tipo.set(
+                    actual_tipo if actual_tipo in opciones_tipo else "Todos"
+                )
+            except tk.TclError:
+                pass
+        finally:
+            self.app.ocupado(False)
         self._cargar_eventos()
 
     def _cargar_eventos(self) -> None:
         usuario_id = self._map_usuarios.get(self.var_usuario.get())
         tipo = "" if self.var_tipo.get() == "Todos" else self.var_tipo.get()
-        eventos = self._api(
-            self.app.client.listar_eventos, usuario_id, tipo, 50
-        )
+        self.app.ocupado(True, "Cargando eventos…")
+        try:
+            eventos = self._api(
+                self.app.client.listar_eventos, usuario_id, tipo, 50
+            )
+        finally:
+            self.app.ocupado(False)
         if eventos is None:
             return
         _limpiar_tree(self.tree)
-        for evento in eventos:
+        for indice, evento in enumerate(eventos):
             self.tree.insert(
                 "",
                 "end",
+                tags=_tag_fila(indice),
                 values=(
                     evento.get("fecha") or "—",
                     evento.get("usuario") or "—",
@@ -2799,6 +3816,11 @@ class _TabActividad(_BaseTab):
                     evento.get("detalle") or "",
                 ),
             )
+        _actualizar_vacio(
+            self.tree,
+            "No hay eventos con estos filtros.\n"
+            "Prueba con «Todos» o pulsa «Refrescar».",
+        )
         self.app.estado(f"{len(eventos)} evento(s).")
 
     def _revocar_todas(self) -> None:
@@ -2814,6 +3836,10 @@ class _TabActividad(_BaseTab):
             return
         self.app.estado(
             f"Sesiones revocadas en {resultado.get('total', 0)} usuario(s)."
+        )
+        self.app.mostrar_banner(
+            f"Sesiones revocadas en {resultado.get('total', 0)} usuario(s).",
+            "ok",
         )
         self._cargar_eventos()
 
@@ -2869,10 +3895,30 @@ class _TabReleases(_BaseTab):
 
         info = theme.tarjeta(contenido)
         info.pack(fill="x", pady=(8, 0))
-        self.lbl_info = theme.etiqueta_campo(
-            info, "Sin releases consultados.", color=theme.TEXTO
+        fila_info = tk.Frame(info, bg=theme.SUPERFICIE)
+        fila_info.pack(fill="x")
+        tk.Label(
+            fila_info,
+            text="Descargar release",
+            bg=theme.SUPERFICIE,
+            fg=theme.TEXTO,
+            font=(theme.FAMILIA_PREFERIDA, 11, "bold"),
+        ).pack(side="left")
+        theme.etiqueta_campo(
+            fila_info,
+            "  ·  Último ZIP publicado para la app y plataforma elegidas",
+            color=theme.TEXTO_SEC,
+        ).pack(side="left")
+        self.lbl_info = tk.Label(
+            info,
+            text="Sin releases consultados.",
+            bg=theme.SUPERFICIE,
+            fg=theme.TEXTO,
+            font=(theme.FAMILIA_PREFERIDA, 10, "bold"),
+            anchor="w",
+            justify="left",
         )
-        self.lbl_info.pack(anchor="w")
+        self.lbl_info.pack(anchor="w", pady=(6, 0))
         self.lbl_notas = theme.etiqueta_campo(
             info, "", color=theme.TEXTO_SEC, wraplength=980, justify="left"
         )
@@ -2881,6 +3927,10 @@ class _TabReleases(_BaseTab):
             info, "Descargar último ZIP…", self._descargar, padx=14, pady=7
         )
         self.btn_descargar.pack(anchor="w", pady=(6, 0))
+        _crear_tooltip(
+            self.btn_descargar,
+            "Guarda en tu equipo el ZIP del último release publicado",
+        )
 
         publicar = theme.tarjeta(contenido)
         publicar.pack(side="bottom", fill="x", pady=(8, 0))
@@ -2929,8 +3979,12 @@ class _TabReleases(_BaseTab):
             fila_publicar, "Publicar release", self._publicar, padx=16, pady=8
         )
         self.btn_publicar.pack(side="left")
+        _crear_tooltip(
+            self.btn_publicar,
+            "Sube el ZIP seleccionado como release de la app y plataforma",
+        )
         self.lbl_operacion = theme.etiqueta_campo(
-            fila_publicar, "", color=theme.TEXTO_SEC
+            fila_publicar, "", color=theme.ACENTO
         )
         self.lbl_operacion.pack(side="left", padx=(12, 0))
         self.progress = ttk.Progressbar(
@@ -2994,16 +4048,22 @@ class _TabReleases(_BaseTab):
     def _consultar(self) -> None:
         app = self._app_actual_clave()
         plataforma = self._plataforma_actual_clave() if app == "mwx_app" else ""
-        datos = self._api(
-            self.app.client.listar_releases, app, plataforma, 20
-        )
+        self.app.ocupado(True, "Consultando releases…")
+        try:
+            datos = self._api(
+                self.app.client.listar_releases, app, plataforma, 20
+            )
+        finally:
+            self.app.ocupado(False)
         if datos is None:
             return
         self._releases = list(datos.get("releases") or [])
         version_actual = str(datos.get("version_actual") or "")
         if version_actual:
             self._versiones[app] = version_actual
-        if not self.var_version.get().strip():
+            # El valor de la API manda: no dejar una version precargada obsoleta.
+            self._prellenar_version()
+        elif not self.var_version.get().strip():
             self._prellenar_version()
         self._poblar_tabla()
         if self._releases:
@@ -3032,7 +4092,7 @@ class _TabReleases(_BaseTab):
 
     def _poblar_tabla(self) -> None:
         _limpiar_tree(self.tree)
-        for release in self._releases:
+        for indice, release in enumerate(self._releases):
             version = str(release.get("version") or "")
             plataforma_app = "MWX APP"
             try:
@@ -3054,6 +4114,7 @@ class _TabReleases(_BaseTab):
             self.tree.insert(
                 "",
                 "end",
+                tags=_tag_fila(indice),
                 values=(
                     version,
                     plataforma_app,
@@ -3064,6 +4125,11 @@ class _TabReleases(_BaseTab):
                     release.get("filename") or "—",
                 ),
             )
+        _actualizar_vacio(
+            self.tree,
+            "Sin releases publicados para esta app y plataforma.\n"
+            "Elige un ZIP y publica el primero en el panel inferior.",
+        )
 
     def _seleccionar_zip(self) -> None:
         ruta = filedialog.askopenfilename(
@@ -3152,6 +4218,9 @@ class _TabReleases(_BaseTab):
             f"{_mb(resultado.get('tamano'))} · "
             f"sha256 {str(resultado.get('sha256'))[:12]}…"
         )
+        self.app.mostrar_banner(
+            f"Release publicado: v{resultado.get('version')}.", "ok"
+        )
         self._zip_path = ""
         self.lbl_archivo.configure(text="Ningún archivo seleccionado.")
         _set_texto(self.txt_notas, "")
@@ -3196,6 +4265,9 @@ class _TabReleases(_BaseTab):
             return
         ruta, tamano, _nombre = resultado or ("", 0, "")
         self.app.estado(f"Release guardado en {ruta} ({_mb(tamano)}).")
+        self.app.mostrar_banner(
+            f"Release guardado en {ruta} ({_mb(tamano)}).", "ok"
+        )
 
     def _manejar_error_hilo(self, error) -> None:
         if isinstance(error, SesionExpiradaError):

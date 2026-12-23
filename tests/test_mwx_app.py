@@ -926,7 +926,7 @@ def _test_runner(check, tmp: Path) -> None:
     )
     check(
         "runner: no visita el perfil ni inyecta proxies",
-        "usar_proxy" not in capturado,
+        capturado.get("usar_proxy") is False,
     )
     check(
         "runner: resumen con navegadores usados no genera aviso",
@@ -1623,6 +1623,190 @@ def _test_ui(check) -> None:
                     "ui: el fin muestra las omisiones por sesión/pausa/tier",
                     bool(texto_omitidas),
                     texto_omitidas,
+                )
+
+                # ---- permitir_pausadas en diagnostico y validacion previa ----
+                perfil_pausada = {
+                    "usuario": {"username": "operador", "nombre": "Operador"},
+                    "campana": {
+                        "hashtags": ["#Uno"],
+                        "contexto": "tema",
+                        "narrativa": "",
+                        "urls": ["https://x.com/ancla/status/1"],
+                        "texto_base": "",
+                        "acciones_por_cuenta": 5,
+                        "pausa_seg": 2,
+                        "duracion_min": 60,
+                        "limite_dia": 49,
+                        "imagenes": [],
+                        "permitir_ajustes": False,
+                        "permitir_pausadas": True,
+                        "navegadores": 1,
+                    },
+                    "cuentas": [
+                        {
+                            "usuario": "pausada_ok",
+                            "seccion": "CI",
+                            "auth_token": "token-x",
+                            "activa": True,
+                            "pausada_activacion": True,
+                            "verificacion_pendiente": False,
+                            "tier_calidad": "tier1",
+                        }
+                    ],
+                }
+                app.perfil = perfil_pausada
+                app.ajustes = {}
+                app._sync_firma = ui._firma_perfil(perfil_pausada)
+                app.mostrar_campana()
+                raiz.update_idletasks()
+                check(
+                    "ui: diagnostico respeta permitir_pausadas de la campana",
+                    app._diag_cuentas.get("usadas") == 1
+                    and app._diag_cuentas.get("pausadas") == []
+                    and app._puede_iniciar is True,
+                    ascii(app._diag_cuentas)[:200],
+                )
+                diag_original = ui.runner.diagnostico_cuentas
+                try:
+                    ui.runner.diagnostico_cuentas = lambda perfil: {
+                        "total": 1,
+                        "usadas": 0,
+                    }
+                    diag_fallback = ui._diagnostico_cuentas(
+                        perfil_pausada, perfil_pausada["campana"]
+                    )
+                finally:
+                    ui.runner.diagnostico_cuentas = diag_original
+                check(
+                    "ui: diagnostico tolera firma vieja sin permitir_pausadas",
+                    diag_fallback.get("usadas") == 0,
+                    ascii(diag_fallback),
+                )
+                info_original = ui.messagebox.showinfo
+                hilo_original = app._hilo
+                en_curso_original = app.mostrar_en_curso
+                worker_original = app._worker_campana
+                infos: list = []
+                eventos_inicio: list = []
+                ui.messagebox.showinfo = lambda *a, **k: infos.append(a)
+                app._hilo = lambda funcion, *args: funcion(*args)
+                app.mostrar_en_curso = lambda: eventos_inicio.append("en_curso")
+                app._worker_campana = lambda: None
+                app._campana_activa = False
+                app._inicio_pendiente = False
+                try:
+                    ui.MWXApp._iniciar_campana_ahora(app)
+                finally:
+                    ui.messagebox.showinfo = info_original
+                    app._hilo = hilo_original
+                    app.mostrar_en_curso = en_curso_original
+                    app._worker_campana = worker_original
+                    app._campana_activa = False
+                check(
+                    "ui: validacion previa usa el mismo criterio de pausadas",
+                    "en_curso" in eventos_inicio and not infos,
+                    f"eventos={eventos_inicio} infos={infos}",
+                )
+
+                # ---- seccion sin coincidencias: conteo real 0 ----
+                perfil_seccion = {
+                    "usuario": {"username": "operador", "nombre": "Operador"},
+                    "campana": {
+                        "hashtags": ["#Uno"],
+                        "contexto": "tema",
+                        "narrativa": "",
+                        "urls": ["https://x.com/ancla/status/1"],
+                        "texto_base": "",
+                        "acciones_por_cuenta": 5,
+                        "pausa_seg": 2,
+                        "duracion_min": 60,
+                        "limite_dia": 49,
+                        "imagenes": [],
+                        "permitir_ajustes": False,
+                        "secciones": ["JUS"],
+                        "navegadores": 1,
+                    },
+                    "cuentas": [
+                        {
+                            "usuario": "otra_seccion",
+                            "seccion": "CI",
+                            "auth_token": "token-y",
+                            "activa": True,
+                            "pausada_activacion": False,
+                            "verificacion_pendiente": False,
+                            "tier_calidad": "tier1",
+                        }
+                    ],
+                }
+                app.perfil = perfil_seccion
+                app._sync_firma = ui._firma_perfil(perfil_seccion)
+                app.mostrar_campana()
+                raiz.update_idletasks()
+                textos_seccion: list = []
+
+                def _recolectar_textos_seccion(widget):
+                    try:
+                        textos_seccion.append(str(widget.cget("text")))
+                    except tk.TclError:
+                        pass
+                    for hijo in widget.winfo_children():
+                        _recolectar_textos_seccion(hijo)
+
+                _recolectar_textos_seccion(app.contenedor)
+                etiqueta_seccion_txt = next(
+                    (
+                        t
+                        for t in textos_seccion
+                        if t.startswith("Sección:") and "usadas" in t
+                    ),
+                    "",
+                )
+                check(
+                    "ui: seccion sin coincidencias muestra 0 real (no total)",
+                    "usadas 0 de 0" in etiqueta_seccion_txt
+                    and "de 1" not in etiqueta_seccion_txt,
+                    etiqueta_seccion_txt,
+                )
+
+                # ---- refresh diferido con id guardado y cancelable ----
+                app._version_pendiente = {
+                    "ok": True,
+                    "requerida": True,
+                    "obligatoria": True,
+                    "version": "9.9.9",
+                    "notas": "prueba",
+                }
+                mostrar_fin_original = app.mostrar_fin
+                app.mostrar_fin = lambda resumen: None
+                app._campana_activa = True
+                try:
+                    app._despachar("campana_fin", {})
+                finally:
+                    app.mostrar_fin = mostrar_fin_original
+                check(
+                    "ui: refresh diferido guarda el id en _after_refresh",
+                    app._after_refresh is not None,
+                    str(app._after_refresh),
+                )
+                app._limpiar()
+                check(
+                    "ui: _limpiar cancela el refresh diferido",
+                    app._after_refresh is None,
+                    str(app._after_refresh),
+                )
+                app._after_refresh = raiz.after(60000, lambda: None)
+                app.detener()
+                check(
+                    "ui: detener cancela el refresh diferido",
+                    app._after_refresh is None,
+                    str(app._after_refresh),
+                )
+                import inspect as _inspect
+
+                check(
+                    "ui: salir de la app tambien cancela el refresh diferido",
+                    "_after_refresh" in _inspect.getsource(ui.MWXApp._salir_aplicacion),
                 )
             finally:
                 if app is not None:

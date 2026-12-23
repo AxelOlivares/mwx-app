@@ -6,4 +6,4 @@ propia base SQLite (``%LOCALAPPDATA%/MWX Branding``) para no mezclar sesiones,
 planes ni cuentas entre las dos aplicaciones.
 """
 
-__version__ = "1.0.10"
+__version__ = "1.0.11"

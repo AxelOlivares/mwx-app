@@ -10,11 +10,30 @@ incluye cuentas ni .env: solo el codigo, el icono y el logo. La configuracion
 del servidor se entrega como ``config.json`` junto a la app.
 """
 import os
+import re
 import sys
 
 from PyInstaller.utils.hooks import collect_submodules
 
 RAIZ = os.path.abspath(globals().get("SPECPATH") or os.getcwd())
+
+
+def _leer_version(paquete):
+    """Lee ``__version__`` de ``<paquete>/__init__.py`` (sin hardcodear)."""
+    ruta = os.path.join(RAIZ, paquete, "__init__.py")
+    try:
+        with open(ruta, encoding="utf-8") as archivo:
+            texto = archivo.read()
+        encontrado = re.search(
+            r"^__version__\s*=\s*['\"]([^'\"]+)['\"]", texto, re.MULTILINE
+        )
+        return encontrado.group(1) if encontrado else "0.0.0"
+    except OSError:
+        return "0.0.0"
+
+
+VERSION = _leer_version("mwx_app")
+MIN_MACOS = "14.0"
 
 if sys.platform == "darwin":
     ICONO = os.path.join(RAIZ, "assets", "mwx_app.icns")
@@ -165,9 +184,9 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "MWX APP",
             "CFBundleDisplayName": "MWX APP",
-            "CFBundleShortVersionString": "1.1.4",
-            "CFBundleVersion": "1.1.4",
+            "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion": VERSION,
             "NSHighResolutionCapable": True,
-            "LSMinimumSystemVersion": "11.0",
+            "LSMinimumSystemVersion": MIN_MACOS,
         },
     )

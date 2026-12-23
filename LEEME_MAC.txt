@@ -3,7 +3,8 @@ MWX APP para macOS
 
 Requisitos
 ----------
-- macOS 11 o superior (Apple Silicon o Intel, segun el ZIP descargado).
+- macOS 14 (Sonoma) o superior en Apple Silicon (arm64; M1/M2/M3/M4).
+  Si el ZIP dice "intel" tambien funciona en Mac con procesador Intel.
 - Google Chrome instalado (la app lo usa para publicar en X).
 - Conexion a internet para iniciar sesion y ejecutar la campana.
 
@@ -11,17 +12,19 @@ Instalacion
 -----------
 1. Descomprime el ZIP. Veras una carpeta con:
    - MWX APP.app
-   - config.json (si el administrador lo incluyo)
+   - config.json
    - este archivo LEEME_MAC.txt
 2. Arrastra MWX APP.app a la carpeta Aplicaciones.
 3. Primer arranque: clic derecho sobre MWX APP.app > Abrir (o Abrir en el
    aviso de seguridad) y confirma. La app NO esta firmada ni notarizada, por
-   eso macOS muestra una advertencia la primera vez.
+   eso macOS muestra una advertencia la primera vez. Si macOS la bloquea,
+   ejecuta en Terminal:
+     xattr -dr com.apple.quarantine "/Applications/MWX APP.app"
 
 Configuracion del servidor
 --------------------------
-La app pide la direccion del servidor en pantalla. Tambien puedes crearla a
-mano en un archivo config.json con este contenido:
+El ZIP ya incluye un config.json con la direccion del servidor. Tambien puedes
+cambiarla desde la pantalla de la app o editando el archivo:
 
   {"api_url": "https://mwx-api-production.up.railway.app"}
 
@@ -32,19 +35,16 @@ Se lee, en este orden:
    en la raiz del .app o junto a MWX APP.app.
 4. La configuracion del servidor por defecto.
 
-La carpeta ~/.mwx_app/ guarda solo datos de ESTE equipo (sesion, machine_id y
-la configuracion); no contiene cuentas.
+La carpeta ~/.mwx_app/ guarda solo datos de ESTE equipo (sesion, machine_id,
+driver de Chrome y configuracion); no contiene cuentas.
 
-Actualizaciones (IMPORTANTE)
-----------------------------
-En macOS la actualizacion es MANUAL: la app NO se autoactualiza y NO descarga
-el ZIP de Windows. Cuando el administrador publique una version nueva:
-
-1. Descarga el ZIP nuevo desde el panel de administracion o desde la pagina
-   de releases del proyecto.
-2. Cierra MWX APP.
-3. Reemplaza la MWX APP.app anterior en Aplicaciones por la nueva.
-4. Conserva tu config.json (o vuelve a escribir la direccion del servidor).
+Actualizaciones
+---------------
+MWX APP para macOS revisa el servidor al abrir y, si hay una version nueva,
+descarga el ZIP de macOS y se actualiza sola (pide reiniciar). Si la
+actualizacion automatica falla, descarga el ZIP nuevo desde el panel de
+administracion, cierra la app y reemplaza MWX APP.app en Aplicaciones
+conservando tu config.json.
 
 Privacidad
 ----------

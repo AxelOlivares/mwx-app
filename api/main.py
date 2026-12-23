@@ -257,6 +257,40 @@ def _imagen_payload(item: Any) -> Optional[dict]:
     return {"nombre": nombre, "url": f"/v1/imagenes/{quote(nombre, safe='')}"}
 
 
+def _secciones_flota_payload(valor: Any) -> list:
+    """Secciones de la flota local (`AppConfig.secciones`, JSON Text).
+
+    Devuelve claves canonicas CI/IP/LIB/JUS (orden canonico, sin
+    repeticiones); vacias si la columna no existe o la fila es vieja. Nunca
+    lanza."""
+    if isinstance(valor, dict):
+        crudos = list(valor.keys())
+    else:
+        crudos = _lista_json(valor)
+    try:
+        from core.secciones import normalizar_seccion as _normalizar_seccion
+    except Exception:
+        _normalizar_seccion = None
+    salida: list = []
+    for crudo in crudos:
+        if _normalizar_seccion is not None:
+            try:
+                clave = _normalizar_seccion(crudo)
+            except Exception:
+                clave = ""
+        else:
+            clave = str(crudo or "").strip().upper()
+        if clave in ("CI", "IP", "LIB", "JUS") and clave not in salida:
+            salida.append(clave)
+    return [clave for clave in ("CI", "IP", "LIB", "JUS") if clave in salida]
+
+
+def _proxies_pais_payload(valor: Any) -> str:
+    """Pais de proxies para la campana local (vacio -> 'mexico')."""
+    texto = str(valor or "").strip().lower()
+    return texto[:20] if texto else "mexico"
+
+
 def _campana_payload(config: Optional[AppConfig]) -> dict:
     """Configuración de campaña del usuario (o defaults del modelo)."""
     if config is None:
@@ -278,6 +312,13 @@ def _campana_payload(config: Optional[AppConfig]) -> dict:
             "conteo_por_rol": {},
             "imagenes_por_cuenta": -1,
             "probabilidad_imagen": 100,
+            "secciones": [],
+            "usar_proxy": False,
+            "proxies_pais": "mexico",
+            "capturar_url": True,
+            "dar_like": False,
+            "permitir_pausadas": False,
+            "esperar_captcha_seg": 0,
         }
 
     hashtags = [str(x).strip() for x in _lista_json(config.hashtags) if str(x).strip()]
@@ -329,6 +370,21 @@ def _campana_payload(config: Optional[AppConfig]) -> dict:
         "conteo_por_rol": conteo_por_rol,
         "imagenes_por_cuenta": imagenes_por_cuenta,
         "probabilidad_imagen": probabilidad_imagen,
+        "secciones": _secciones_flota_payload(
+            getattr(config, "secciones", "[]")
+        ),
+        "usar_proxy": bool(getattr(config, "usar_proxy", False)),
+        "proxies_pais": _proxies_pais_payload(
+            getattr(config, "proxies_pais", "mexico")
+        ),
+        "capturar_url": (
+            True
+            if getattr(config, "capturar_url", None) is None
+            else bool(config.capturar_url)
+        ),
+        "dar_like": bool(getattr(config, "dar_like", False)),
+        "permitir_pausadas": bool(getattr(config, "permitir_pausadas", False)),
+        "esperar_captcha_seg": _entero(getattr(config, "esperar_captcha_seg", 0), 0),
     }
 
 

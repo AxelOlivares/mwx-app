@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import errno
 import os
+import platform
 import random
 import shutil
 import subprocess
@@ -774,6 +775,27 @@ def _preparar_en_carpeta(
         return _bootstrap_driver(ruta_destino, version)
 
 
+def _ajustar_platform_name_mac(patcher) -> None:
+    """En macOS Apple Silicon descarga el chromedriver nativo ``mac-arm64``.
+
+    undetected-chromedriver 3.5.5 fija ``platform_name = "mac-x64"`` en darwin
+    para Chrome >= 115, lo que en un Mac M1/M2/M3/M4 exige Rosetta 2 para
+    ejecutar el chromedriver. Chrome for Testing publica el binario nativo
+    ``mac-arm64``; se selecciona antes de ``auto()``. Nunca lanza.
+    """
+    try:
+        if sys.platform != "darwin":
+            return
+        if str(platform.machine() or "").lower() not in ("arm64", "aarch64"):
+            return
+        if getattr(patcher, "is_old_chromedriver", False):
+            return
+        if getattr(patcher, "platform_name", "") == "mac-x64":
+            patcher.platform_name = "mac-arm64"
+    except Exception:
+        pass
+
+
 def _bootstrap_driver(ruta_destino: str, version) -> str:
     """Descarga/parchea chromedriver UNA vez y lo copia a la ruta estable.
 
@@ -784,6 +806,7 @@ def _bootstrap_driver(ruta_destino: str, version) -> str:
         f"(version_main={version}) en {ruta_destino}..."
     )
     patcher = uc.Patcher(version_main=version or 0)
+    _ajustar_platform_name_mac(patcher)
     patcher.auto()
     origen = patcher.executable_path
     if not _esta_parcheado(origen):

@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import threading
 import uuid
 from datetime import datetime, timedelta
@@ -224,6 +225,81 @@ def _lista_imagenes(valor: Any) -> list:
     if isinstance(valor, (list, tuple)):
         return list(valor)
     return [valor]
+
+
+def _normalizar_secciones_flota(valor: Any) -> list:
+    """Lista de secciones CI/IP/LIB/JUS a activar (orden canonico, sin reps).
+
+    Acepta list, tuple, dict o string (JSON o texto con separadores). Vacia =
+    ``[]`` (modo historico del ejecutable: solo Tier 1). Nunca lanza."""
+    try:
+        from core.secciones import normalizar_seccion as _normalizar_seccion
+    except Exception:
+        _normalizar_seccion = None
+    datos = valor
+    if datos is None:
+        return []
+    if isinstance(datos, str):
+        texto = datos.strip()
+        if texto.startswith(("[", "{")):
+            try:
+                datos = json.loads(texto)
+            except Exception:
+                datos = []
+        elif texto:
+            datos = re.split(r"[\s,;|]+", texto)
+        else:
+            datos = []
+    if isinstance(datos, dict):
+        datos = list(datos.keys())
+    elif isinstance(datos, set):
+        datos = list(datos)
+    if not isinstance(datos, (list, tuple)):
+        return []
+    salida: list = []
+    for item in datos:
+        if _normalizar_seccion is not None:
+            try:
+                clave = _normalizar_seccion(item)
+            except Exception:
+                clave = ""
+        else:
+            clave = str(item or "").strip().upper()
+        if clave in ("CI", "IP", "LIB", "JUS") and clave not in salida:
+            salida.append(clave)
+    return [clave for clave in ("CI", "IP", "LIB", "JUS") if clave in salida]
+
+
+def _normalizar_pais_proxies(valor: Any) -> str:
+    """Pais de proxies (texto corto; vacio = 'mexico'). Nunca lanza."""
+    texto = str(valor or "").strip().lower()
+    if not texto:
+        return "mexico"
+    return texto[:20]
+
+
+def _acepta_kwargs(funcion, nombres) -> bool:
+    """True si `funcion` acepta TODOS los nombres de kwarg.
+
+    Tambien devuelve True si la firma declara ``**kwargs`` (acepta cualquier
+    nombre). Firmas viejas sin esos parametros devuelven False.
+    """
+    if not callable(funcion):
+        return False
+    try:
+        import inspect
+        params = inspect.signature(funcion).parameters
+        if any(
+            parametro.kind == inspect.Parameter.VAR_KEYWORD
+            for parametro in params.values()
+        ):
+            return True
+        for nombre in nombres:
+            if nombre not in params:
+                return False
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 def _carpeta_imagenes() -> Path:
@@ -681,6 +757,22 @@ def diagnostico_cuentas(
     * ``por_tier``: conteo de TODAS las cuentas del payload por tier
       (``t1``/``t2``/``t3``/``sin``).
 
+    Modo POR SECCION (paridad con el dashboard local): si
+    ``perfil["campana"]["secciones"]`` trae claves CI/IP/LIB/JUS, solo las
+    cuentas de esas secciones participan (las demas se reportan en la
+    clave NUEVA ``seccion``) y las reglas de tier pasan a ser las del modo
+    seccion: Tier 1/sin tier = todos los roles del plan, Tier 2 = todo
+    menos posts (``hashtags``), Tier 3 = solo ``rt``/``like``.
+
+    La evaluacion es la MISMA del motor local (``config_efectiva(perfil,
+    None)``): si hay ``conteo_por_rol`` efectivo, los roles del plan son
+    EXACTAMENTE esos (ya con redondeo de porcentajes y topes de 49);
+    ``secciones`` y ``permitir_pausadas`` tambien se toman de la config
+    efectiva del panel.
+
+    Claves NUEVAS opcionales (la UI antigua las ignora): ``seccion``,
+    ``secciones`` (lista elegida) y ``conteo_por_rol`` (roles del plan).
+
     Nunca lanza: ante un payload raro devuelve el diagnostico en ceros."""
     salida: dict = {
         "ok": True,
@@ -691,8 +783,11 @@ def diagnostico_cuentas(
         "verificacion": [],
         "inactivas": [],
         "tier": [],
+        "seccion": [],
         "por_tier": {"t1": 0, "t2": 0, "t3": 0, "sin": 0},
         "roles": [],
+        "secciones": [],
+        "conteo_por_rol": {},
     }
     try:
         datos = perfil if isinstance(perfil, dict) else {}
@@ -703,40 +798,56 @@ def diagnostico_cuentas(
         if not isinstance(campana, dict):
             campana = {}
 
-        urls = campana.get("urls") or []
-        if isinstance(urls, str):
-            urls = [urls]
-        try:
-            tiene_urls = any(
-                str(url or "").strip() for url in list(urls)
-            )
-        except TypeError:
-            tiene_urls = False
-
-        hashtags = campana.get("hashtags") or []
-        if isinstance(hashtags, str):
-            tiene_hashtags = bool(hashtags.strip())
-        else:
-            try:
-                tiene_hashtags = any(
-                    str(tag or "").strip() for tag in list(hashtags)
-                )
-            except TypeError:
-                tiene_hashtags = bool(hashtags)
-        tiene_material = bool(
-            tiene_hashtags
-            or str(campana.get("contexto") or "").strip()
-            or str(campana.get("narrativa") or "").strip()
+        # Evaluacion EFECTIVA (la misma del motor local): resuelve reparto
+        # (redondeo de porcentajes / topes), secciones y pausadas.
+        cfg = config_efectiva(datos, None)
+        secciones_eligidas = list(cfg.get("secciones") or [])
+        modo_seccion = bool(secciones_eligidas)
+        conteo_plan = dict(cfg.get("conteo_por_rol") or {})
+        permitir_pausadas_efectivo = bool(
+            permitir_pausadas or cfg.get("permitir_pausadas")
         )
-        if tiene_urls and tiene_material:
+        salida["secciones"] = list(secciones_eligidas)
+        salida["conteo_por_rol"] = dict(conteo_plan)
+
+        tiene_urls = bool(cfg.get("urls") or [])
+        tiene_material = bool(
+            str(cfg.get("hashtags") or "").strip()
+            or str(cfg.get("contexto") or "").strip()
+            or str(cfg.get("narrativa") or "").strip()
+        )
+        # Roles del motor local (`ejecutar_campana_local`): si hay conteo
+        # efectivo se usan SOLO esos roles; si no, segun material y URLs.
+        roles: list = []
+        if conteo_plan:
+            roles = list(conteo_plan)
+            invalido = (
+                any(
+                    rol in ("cita", "comentario", "rt", "like")
+                    for rol in conteo_plan
+                )
+                and not tiene_urls
+            ) or (bool(conteo_plan.get("hashtags")) and not tiene_material)
+            if invalido:
+                roles = []
+        elif tiene_urls and tiene_material:
             roles = ["hashtags", "cita"]
         elif tiene_urls:
             roles = ["cita"]
         elif tiene_material:
             roles = ["hashtags"]
+        roles_plan = list(roles)
+        conteo_activo = set(conteo_plan) if conteo_plan else set()
+
+        if modo_seccion:
+            try:
+                from core.secciones import (
+                    normalizar_seccion as _normalizar_seccion_local,
+                )
+            except Exception:
+                _normalizar_seccion_local = None
         else:
-            roles = []
-        salida["roles"] = list(roles)
+            _normalizar_seccion_local = None
 
         por_tier = {"t1": 0, "t2": 0, "t3": 0, "sin": 0}
         for cuenta in cuentas:
@@ -754,33 +865,73 @@ def diagnostico_cuentas(
             if not _booleano(cuenta.get("activa"), True):
                 salida["inactivas"].append(usuario)
                 continue
+            if modo_seccion:
+                seccion_cuenta = (
+                    _normalizar_seccion_local(cuenta.get("seccion"))
+                    if _normalizar_seccion_local is not None
+                    else str(cuenta.get("seccion") or "").strip().upper()
+                )
+                if seccion_cuenta not in secciones_eligidas:
+                    salida["seccion"].append(usuario)
+                    continue
             if not _payload_tiene_sesion(cuenta):
                 salida["sin_sesion"].append(usuario)
                 continue
             if _booleano(cuenta.get("verificacion_pendiente"), False):
                 salida["verificacion"].append(usuario)
                 continue
-            if not permitir_pausadas and _booleano(
+            if not permitir_pausadas_efectivo and _booleano(
                 cuenta.get("pausada_activacion"), False
             ):
                 salida["pausadas"].append(usuario)
                 continue
 
-            if tier == "tier3":
-                permitidos = ["rt"] if "cita" in roles else []
-            elif tier == "tier2":
-                permitidos = ["cita"] if "cita" in roles else []
+            if modo_seccion:
+                # Reglas de `activaciones.local._roles_para_cuenta_seccion`:
+                # Tier 1/sin tier = todos los roles del plan; Tier 2 = todo
+                # menos posts (hashtags); Tier 3 = solo RT/like.
+                if tier == "tier3":
+                    permitidos = [
+                        rol for rol in roles_plan
+                        if rol in ("rt", "like")
+                    ]
+                elif tier == "tier2":
+                    permitidos = [
+                        rol for rol in roles_plan if rol != "hashtags"
+                    ]
+                else:
+                    permitidos = list(roles_plan)
             else:
-                permitidos = list(roles)
+                # Reglas de `activaciones.local._roles_para_cuenta`.
+                if tier == "tier3":
+                    permitidos = (
+                        ["rt"]
+                        if ("rt" in roles_plan or "cita" in roles_plan)
+                        else []
+                    )
+                elif tier == "tier2":
+                    permitidos = ["cita"] if "cita" in roles_plan else []
+                else:
+                    permitidos = list(roles_plan)
+            if conteo_activo:
+                # `_construir_plan`: si hay conteo, una cuenta sin ningun rol
+                # del conteo pedido se queda sin acciones.
+                permitidos = [
+                    rol for rol in permitidos if rol in conteo_activo
+                ]
             if not permitidos:
                 salida["tier"].append(usuario)
                 continue
             salida["usadas"] += 1
 
+        salida["roles"] = list(roles_plan)
         salida["por_tier"] = por_tier
     except Exception:
         return salida
     return salida
+
+
+
 
 
 def _diagnostico_navegadores(config: dict, resumen: dict, usuarios: list) -> dict:
@@ -923,6 +1074,25 @@ def config_efectiva(perfil: dict, ajustes: Optional[dict]) -> dict:
     if reparto_modo == "porcentaje":
         imagenes_por_cuenta = -1
 
+    # Flota local (paridad con el dashboard): secciones y opciones avanzadas
+    # viajan desde la configuracion del panel; los ajustes locales (el usuario)
+    # solo sobreescriben las cantidades/ritmo, NO los proxies ni la seccion.
+    secciones = _normalizar_secciones_flota(campana.get("secciones"))
+    usar_proxy = _booleano(campana.get("usar_proxy"), False)
+    proxies_pais = _normalizar_pais_proxies(campana.get("proxies_pais"))
+    capturar_url = _booleano(campana.get("capturar_url"), True)
+    dar_like = _booleano(campana.get("dar_like"), False)
+    permitir_pausadas = _booleano(campana.get("permitir_pausadas"), False)
+    esperar_captcha_seg = _entero(
+        ajustes.get(
+            "esperar_captcha_seg",
+            campana.get("esperar_captcha_seg", 0),
+        ),
+        0,
+        0,
+        900,
+    )
+
     return {
         "permitir_ajustes": permitir,
         "acciones_por_cuenta": acciones,
@@ -944,6 +1114,13 @@ def config_efectiva(perfil: dict, ajustes: Optional[dict]) -> dict:
         "conteo_por_rol": conteo_efectivo,
         "imagenes_por_cuenta": imagenes_por_cuenta,
         "probabilidad_imagen": probabilidad_imagen,
+        "secciones": secciones,
+        "usar_proxy": usar_proxy,
+        "proxies_pais": proxies_pais,
+        "capturar_url": capturar_url,
+        "dar_like": dar_like,
+        "permitir_pausadas": permitir_pausadas,
+        "esperar_captcha_seg": esperar_captcha_seg,
     }
 
 
@@ -996,6 +1173,10 @@ def ejecutar_campana(
         f"navegadores_origen={config['navegadores_origen']} "
         f"sin_imagenes={config['sin_imagenes']}"
     )
+    if config.get("secciones"):
+        detalle_inicio += (
+            f" secciones={','.join(config['secciones'])}"
+        )
     if config.get("conteo_por_rol"):
         detalle_inicio += (
             f" reparto={config['conteo_por_rol']}"
@@ -1009,41 +1190,84 @@ def ejecutar_campana(
         detalle_inicio += (
             f" probabilidad_imagen={config['probabilidad_imagen']}"
         )
+    if config.get("usar_proxy"):
+        detalle_inicio += (
+            f" proxies={config.get('proxies_pais')}"
+        )
     _evento_async(cliente, token, "campana_inicio", detalle_inicio)
 
     resumen: dict
     try:
         ejecutor = _cargar_ejecutor()
-        resumen = ejecutor(
-            usuarios=usuarios,
-            urls=config["urls"],
-            hashtags=config["hashtags"],
-            texto_base=config["texto_base"],
-            contexto=config["contexto"],
-            narrativa=config["narrativa"],
-            imagenes=imagenes,
-            probabilidad_imagen=config.get("probabilidad_imagen", 100),
-            acciones_por_cuenta=config["acciones_por_cuenta"],
-            duracion_min=config["duracion_min"],
-            limite_dia=config["limite_dia"],
-            cancelar=cancelar,
-            callback=callback,
-            pausa_entre_acciones_seg=config["pausa_seg"],
-            capturar_url=True,
-            navegadores=config["navegadores"],
-            sin_imagenes=config["sin_imagenes"],
-            conteo_por_rol=config.get("conteo_por_rol") or None,
-            imagenes_por_cuenta=(
-                int(config["imagenes_por_cuenta"])
-                if int(config.get("imagenes_por_cuenta", -1)) >= 0
-                else None
-            ),
-        )
-        if not isinstance(resumen, dict):
+        if config.get("secciones") and not _acepta_kwargs(
+            ejecutor, ["secciones"]
+        ):
+            # Un motor viejo ignoraria `secciones` y correria TODAS las
+            # cuentas: mejor abortar sin abrir Chrome que romper el filtro.
+            mensaje = (
+                "El motor de la campaña no soporta la activación por secciones; "
+                "actualiza el motor."
+            )
+            logger.warning(f"MWX APP: {mensaje}")
+            _evento_async(cliente, token, "campana_error", mensaje)
             resumen = {
                 "ok": False,
-                "error": "El motor de la campaña devolvió una respuesta inesperada.",
+                "error": mensaje,
+                "exitosas": 0,
+                "fallidas": 0,
+                "omitidas": 0,
+                "planificadas": 0,
+                "hechas": 0,
+                "cancelada": False,
+                "eventos": [],
             }
+        else:
+            kwargs_ejecutor: dict = {
+                "usuarios": usuarios,
+                "urls": config["urls"],
+                "hashtags": config["hashtags"],
+                "texto_base": config["texto_base"],
+                "contexto": config["contexto"],
+                "narrativa": config["narrativa"],
+                "imagenes": imagenes,
+                "probabilidad_imagen": config.get("probabilidad_imagen", 100),
+                "acciones_por_cuenta": config["acciones_por_cuenta"],
+                "duracion_min": config["duracion_min"],
+                "limite_dia": config["limite_dia"],
+                "cancelar": cancelar,
+                "callback": callback,
+                "pausa_entre_acciones_seg": config["pausa_seg"],
+                "capturar_url": config["capturar_url"],
+                "navegadores": config["navegadores"],
+                "sin_imagenes": config["sin_imagenes"],
+                "conteo_por_rol": config.get("conteo_por_rol") or None,
+                "imagenes_por_cuenta": (
+                    int(config["imagenes_por_cuenta"])
+                    if int(config.get("imagenes_por_cuenta", -1)) >= 0
+                    else None
+                ),
+            }
+            # Opciones de flota local (paridad con el dashboard): cada una
+            # solo si el motor la soporta (los ejecutables viejos corren con
+            # motores viejos y el kwarg se omite, quedando su default
+            # historico). `secciones` ya se valido arriba.
+            extras_flota = {
+                "secciones": config["secciones"] or None,
+                "usar_proxy": config["usar_proxy"],
+                "proxies_pais": config.get("proxies_pais", "mexico"),
+                "dar_like": config["dar_like"],
+                "permitir_pausadas": config["permitir_pausadas"],
+                "esperar_captcha_seg": int(config.get("esperar_captcha_seg", 0)),
+            }
+            for nombre, valor in extras_flota.items():
+                if _acepta_kwargs(ejecutor, [nombre]):
+                    kwargs_ejecutor[nombre] = valor
+            resumen = ejecutor(**kwargs_ejecutor)
+            if not isinstance(resumen, dict):
+                resumen = {
+                    "ok": False,
+                    "error": "El motor de la campaña devolvió una respuesta inesperada.",
+                }
     except Exception as error:
         logger.exception(f"MWX APP: error ejecutando la campana: {error}")
         resumen = {

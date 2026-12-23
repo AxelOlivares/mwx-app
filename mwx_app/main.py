@@ -81,9 +81,9 @@ def _version() -> str:
     try:
         from mwx_app import __version__
 
-        return str(__version__ or "1.1.3")
+        return str(__version__ or "1.1.10")
     except Exception:
-        return "1.1.3"
+        return "1.1.10"
 
 
 def _imprimir_seguro(texto: str) -> None:
@@ -486,6 +486,8 @@ def _ruta_log() -> str:
 
         return str(config.ruta_datos("logs/mwx_app.log"))
     except Exception:
+        if sys.platform == "darwin":
+            return str(Path.home() / ".mwx_app" / "data" / "logs" / "mwx_app.log")
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
         return os.path.join(base, "MWX APP", "data", "logs", "mwx_app.log")
 
@@ -518,12 +520,15 @@ def _mostrar_error_fatal(mensaje: str) -> None:
         return
     except Exception:
         pass
-    try:
-        import ctypes
+    if sys.platform == "win32":
+        try:
+            import ctypes
 
-        ctypes.windll.user32.MessageBoxW(0, mensaje, "MWX APP", 0x10)
-    except Exception:
-        pass
+            ctypes.windll.user32.MessageBoxW(0, mensaje, "MWX APP", 0x10)
+            return
+        except Exception:
+            pass
+    _imprimir_seguro(f"MWX APP: {mensaje}")
 
 
 def main(argv=None) -> int:

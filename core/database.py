@@ -380,6 +380,29 @@ APP_CONFIG_REPARTO_MODO_SQL = "reparto_modo VARCHAR(20) DEFAULT 'numero'"
 APP_CONFIG_CONTEO_ROL_SQL = "conteo_por_rol TEXT DEFAULT '{}'"
 APP_CONFIG_IMAGENES_CUENTA_SQL = "imagenes_por_cuenta INTEGER DEFAULT -1"
 APP_CONFIG_PROBABILIDAD_IMAGEN_SQL = "probabilidad_imagen INTEGER DEFAULT 100"
+APP_CONFIG_SECCIONES_SQL = "secciones TEXT DEFAULT '[]'"
+APP_CONFIG_USAR_PROXY_SQL = "usar_proxy BOOLEAN DEFAULT FALSE"
+APP_CONFIG_PROXIES_PAIS_SQL = "proxies_pais VARCHAR(20) DEFAULT 'mexico'"
+APP_CONFIG_CAPTURAR_URL_SQL = "capturar_url BOOLEAN DEFAULT TRUE"
+APP_CONFIG_DAR_LIKE_SQL = "dar_like BOOLEAN DEFAULT FALSE"
+APP_CONFIG_PERMITIR_PAUSADAS_SQL = "permitir_pausadas BOOLEAN DEFAULT FALSE"
+APP_CONFIG_ESPERAR_CAPTCHA_SQL = "esperar_captcha_seg INTEGER DEFAULT 0"
+
+# Columnas nuevas de `app_config` agregadas en una sola pasada (paridad de
+# flota local del ejecutable). Se recorren como pares (nombre, definicion).
+APP_CONFIG_COLUMNAS_NUEVAS = (
+    ("reparto_modo", APP_CONFIG_REPARTO_MODO_SQL),
+    ("conteo_por_rol", APP_CONFIG_CONTEO_ROL_SQL),
+    ("imagenes_por_cuenta", APP_CONFIG_IMAGENES_CUENTA_SQL),
+    ("probabilidad_imagen", APP_CONFIG_PROBABILIDAD_IMAGEN_SQL),
+    ("secciones", APP_CONFIG_SECCIONES_SQL),
+    ("usar_proxy", APP_CONFIG_USAR_PROXY_SQL),
+    ("proxies_pais", APP_CONFIG_PROXIES_PAIS_SQL),
+    ("capturar_url", APP_CONFIG_CAPTURAR_URL_SQL),
+    ("dar_like", APP_CONFIG_DAR_LIKE_SQL),
+    ("permitir_pausadas", APP_CONFIG_PERMITIR_PAUSADAS_SQL),
+    ("esperar_captcha_seg", APP_CONFIG_ESPERAR_CAPTCHA_SQL),
+)
 
 
 def _migrar_app_config_sqlite(conn) -> bool:
@@ -406,12 +429,7 @@ def _migrar_app_config_sqlite(conn) -> bool:
             text(f"ALTER TABLE app_config ADD COLUMN {APP_CONFIG_SIN_IMAGENES_SQL}")
         )
         agregada = True
-    for nombre, definicion in (
-        ("reparto_modo", APP_CONFIG_REPARTO_MODO_SQL),
-        ("conteo_por_rol", APP_CONFIG_CONTEO_ROL_SQL),
-        ("imagenes_por_cuenta", APP_CONFIG_IMAGENES_CUENTA_SQL),
-        ("probabilidad_imagen", APP_CONFIG_PROBABILIDAD_IMAGEN_SQL),
-    ):
+    for nombre, definicion in APP_CONFIG_COLUMNAS_NUEVAS:
         if nombre not in columnas:
             conn.execute(
                 text(f"ALTER TABLE app_config ADD COLUMN {definicion}")
@@ -444,10 +462,8 @@ def _migrar_columnas_app_config():
             for definicion in (
                 APP_CONFIG_NAVEGADORES_SQL,
                 APP_CONFIG_SIN_IMAGENES_SQL,
-                APP_CONFIG_REPARTO_MODO_SQL,
-                APP_CONFIG_CONTEO_ROL_SQL,
-                APP_CONFIG_IMAGENES_CUENTA_SQL,
-                APP_CONFIG_PROBABILIDAD_IMAGEN_SQL,
+            ) + tuple(
+                definicion for _, definicion in APP_CONFIG_COLUMNAS_NUEVAS
             ):
                 conn.execute(
                     text(

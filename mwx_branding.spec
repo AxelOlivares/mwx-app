@@ -4,18 +4,42 @@
 Uso:
     pyinstaller --noconfirm --clean mwx_branding.spec
 
-Genera ``dist/MWX BRANDING/MWX BRANDING.exe``. El ZIP/carpeta NO incluye
-cuentas, cookies, BD, .env ni secretos: solo código, icono y logo. La URL del
-servidor se entrega como ``config.json`` junto al .exe.
+En Windows genera ``dist/MWX BRANDING/MWX BRANDING.exe``; en macOS envuelve el
+resultado en ``dist/MWX BRANDING.app`` (icono ``.icns``, sin firma). El
+ZIP/carpeta NO incluye cuentas, cookies, BD, .env ni secretos: solo código,
+icono y logo. La URL del servidor se entrega como ``config.json`` junto al
+ejecutable/.app.
 """
 import os
+import re
 import sys
 
 from PyInstaller.utils.hooks import collect_submodules
 
 RAIZ = os.path.abspath(globals().get("SPECPATH") or os.getcwd())
 
-ICONO = os.path.join(RAIZ, "assets", "mwx_app.ico")
+
+def _leer_version(paquete):
+    """Lee ``__version__`` de ``<paquete>/__init__.py`` (sin hardcodear)."""
+    ruta = os.path.join(RAIZ, paquete, "__init__.py")
+    try:
+        with open(ruta, encoding="utf-8") as archivo:
+            texto = archivo.read()
+        encontrado = re.search(
+            r"^__version__\s*=\s*['\"]([^'\"]+)['\"]", texto, re.MULTILINE
+        )
+        return encontrado.group(1) if encontrado else "0.0.0"
+    except OSError:
+        return "0.0.0"
+
+
+VERSION = _leer_version("mwx_branding")
+MIN_MACOS = "14.0"
+
+if sys.platform == "darwin":
+    ICONO = os.path.join(RAIZ, "assets", "mwx_branding.icns")
+else:
+    ICONO = os.path.join(RAIZ, "assets", "mwx_app.ico")
 LOGO = os.path.join(RAIZ, "assets", "mwx_logo.png")
 
 EXCLUIR = [
@@ -168,3 +192,19 @@ coll = COLLECT(
     upx_exclude=[],
     name="MWX BRANDING",
 )
+
+if sys.platform == "darwin":
+    app = BUNDLE(
+        coll,
+        name="MWX BRANDING.app",
+        icon=ICONO,
+        bundle_identifier="com.mwxapp.branding",
+        info_plist={
+            "CFBundleName": "MWX BRANDING",
+            "CFBundleDisplayName": "MWX BRANDING",
+            "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion": VERSION,
+            "NSHighResolutionCapable": True,
+            "LSMinimumSystemVersion": MIN_MACOS,
+        },
+    )

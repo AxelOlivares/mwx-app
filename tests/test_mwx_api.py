@@ -422,6 +422,13 @@ def run(check) -> None:
                     "conteo_por_rol",
                     "imagenes_por_cuenta",
                     "probabilidad_imagen",
+                    "secciones",
+                    "usar_proxy",
+                    "proxies_pais",
+                    "capturar_url",
+                    "dar_like",
+                    "permitir_pausadas",
+                    "esperar_captcha_seg",
                 },
             )
             check(
@@ -457,7 +464,14 @@ def run(check) -> None:
                 and campana_default.get("imagenes") == []
                 and campana_default.get("permitir_ajustes") is False
                 and campana_default.get("navegadores") == 1
-                and campana_default.get("sin_imagenes") is True,
+                and campana_default.get("sin_imagenes") is True
+                and campana_default.get("secciones") == []
+                and campana_default.get("usar_proxy") is False
+                and campana_default.get("proxies_pais") == "mexico"
+                and campana_default.get("capturar_url") is True
+                and campana_default.get("dar_like") is False
+                and campana_default.get("permitir_pausadas") is False
+                and campana_default.get("esperar_captcha_seg") == 0,
             )
 
             with cdb.get_db_session() as db:

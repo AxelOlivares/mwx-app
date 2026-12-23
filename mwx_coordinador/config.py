@@ -9,11 +9,13 @@ compartir sesiones con MWX APP ni MWX BRANDING:
 - ``mwx_coordinador_sesion.json``: token + usuario (NUNCA la contrasena).
 - ``mwx_coordinador_recordar.json``: ultimo usuario recordado.
 - ``mwx_coordinador_machine.json``: UUID estable de este equipo.
-- ``config.json`` junto al .exe: URL de la API.
+- ``config.json`` PROPIO: junto al .exe (Windows), en
+  ``~/.mwx_coordinador/config.json`` (macOS congelado) o en su ``.app``.
 """
 from __future__ import annotations
 
 import os
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -24,6 +26,7 @@ APP_NOMBRE = "MWX Coordinador"
 ARCHIVO_SESION = "mwx_coordinador_sesion.json"
 ARCHIVO_RECORDAR = "mwx_coordinador_recordar.json"
 ARCHIVO_MAQUINA = "mwx_coordinador_machine.json"
+CARPETA_CONFIG_MAC = ".mwx_coordinador"
 SESION_HORAS = int(getattr(_base, "SESION_HORAS", 12) or 12)
 URL_API_DEFECTO = "https://mwx-api-production.up.railway.app"
 
@@ -52,6 +55,7 @@ __all__ = [
     "guardar_usuario_recordado",
     "machine_id",
     "normalizar_url_api",
+    "ruta_config",
     "ruta_datos",
 ]
 
@@ -62,6 +66,8 @@ def _dir_datos_propio() -> Path:
         valor = (os.environ.get(variable) or "").strip()
         if valor:
             return Path(valor).expanduser()
+    if sys.platform == "darwin":
+        return Path.home() / ".mwx_coordinador"
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
         if base:
@@ -93,18 +99,30 @@ def normalizar_url_api(valor) -> str:
         return str(valor or "").strip().rstrip("/")
 
 
+def ruta_config() -> Path:
+    """Ruta del ``config.json`` PROPIO de MWX COORDINADOR.
+
+    En macOS congelado: ``~/.mwx_coordinador/config.json`` (nunca el de MWX
+    APP); en Windows congelado: junto al .exe; en desarrollo: raiz del repo.
+    """
+    parcheada = _base._ruta_config_parcheada()
+    if parcheada is not None:
+        return parcheada
+    return _base.ruta_config_para(CARPETA_CONFIG_MAC)
+
+
 def api_url() -> str:
-    """URL base de la API (env > config.json > settings); nunca lanza."""
+    """URL base de la API (env > config.json propio > settings); nunca lanza."""
     try:
-        return _base.api_url()
+        return _base._api_url_en(ruta_config())
     except Exception:
         return ""
 
 
 def guardar_api_url(valor) -> str:
-    """Guarda la URL en el ``config.json`` junto al .exe. ``""`` si falla."""
+    """Guarda la URL en el ``config.json`` propio. ``""`` si falla."""
     try:
-        return _base.guardar_api_url(valor)
+        return _base._guardar_api_url_en(valor, ruta_config())
     except Exception:
         return ""
 

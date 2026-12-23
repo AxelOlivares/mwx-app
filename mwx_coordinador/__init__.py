@@ -6,4 +6,4 @@ campana, actividad/seguridad y releases de los ejecutables. No incluye el
 resto del dashboard (alertas, reportes, JAP, etc.).
 """
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"

@@ -28,6 +28,8 @@ def _resolver_dir_datos() -> Path:
     personalizado = (os.environ.get("MWX_DATA_DIR") or "").strip()
     if personalizado:
         return Path(personalizado).expanduser()
+    if sys.platform == "darwin":
+        return Path.home() / ".mwx_app"
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
         if base:

@@ -753,7 +753,7 @@ def run(check) -> None:
                 r.status_code == 200
                 and [x.get("version") for x in datos_rel.get("releases", [])]
                 == ["1.2.3"]
-                and datos_rel.get("version_actual") == "1.1.9",
+                and datos_rel.get("version_actual") == "1.1.10",
                 str(datos_rel)[:300],
             )
             r = cliente.get(
@@ -855,7 +855,7 @@ def run(check) -> None:
                 "releases: listar coordinador",
                 [x.get("version") for x in r.json().get("releases", [])]
                 == ["coordinador-1.0.0"]
-                and r.json().get("version_actual") == "1.0.1",
+                and r.json().get("version_actual") == "1.0.2",
                 r.text[:200],
             )
             r = cliente.post(

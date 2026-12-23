@@ -33,23 +33,33 @@ def _congelado() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def _dir_base_para(carpeta_mac: str = ".mwx_app") -> Path:
+    """Carpeta escribible de configuracion de una app (macOS: `carpeta_mac`).
+
+    En macOS congelado se usa ``~/<carpeta_mac>`` porque el ``.app`` va firmado
+    y no se debe escribir dentro del bundle; en Windows/congelado, la carpeta
+    del ejecutable; en desarrollo, la raiz del repo.
+    """
+    if _congelado():
+        if sys.platform == "darwin":
+            try:
+                return Path.home() / carpeta_mac
+            except Exception:
+                return Path("~").expanduser() / carpeta_mac
+        try:
+            return Path(sys.executable).resolve().parent
+        except Exception:
+            return Path.cwd()
+    return Path(__file__).resolve().parent.parent
+
+
 def _dir_base() -> Path:
     """Carpeta escribible de configuracion (o la raiz del repo en desarrollo).
 
     En macOS congelado se usa ``~/.mwx_app`` (misma carpeta que ``DATA_DIR``)
     porque el ``.app`` va firmado y no se debe escribir dentro del bundle.
     """
-    if _congelado():
-        if sys.platform == "darwin":
-            try:
-                return Path.home() / ".mwx_app"
-            except Exception:
-                return Path("~").expanduser() / ".mwx_app"
-        try:
-            return Path(sys.executable).resolve().parent
-        except Exception:
-            return Path.cwd()
-    return Path(__file__).resolve().parent.parent
+    return _dir_base_para(".mwx_app")
 
 
 def _configs_empaquetados() -> list:
@@ -75,9 +85,31 @@ def _configs_empaquetados() -> list:
     ]
 
 
+def ruta_config_para(carpeta_mac: str = ".mwx_app") -> Path:
+    """Ruta absoluta de ``config.json`` para otra app (carpeta macOS propia)."""
+    return _dir_base_para(carpeta_mac) / ARCHIVO_CONFIG
+
+
 def ruta_config() -> Path:
     """Ruta absoluta de ``config.json``."""
     return _dir_base() / ARCHIVO_CONFIG
+
+
+_RUTA_CONFIG_POR_DEFECTO = ruta_config
+
+
+def _ruta_config_parcheada():
+    """``ruta_config()`` si otra app/prueba lo sobrescribio; si no, ``None``.
+
+    Permite que un monkeypatch de ``mwx_app.config.ruta_config`` (patron usado
+    por pruebas e integradores) siga aplicando a los envoltorios de otras apps.
+    """
+    try:
+        if ruta_config is not _RUTA_CONFIG_POR_DEFECTO:
+            return Path(ruta_config())
+    except Exception:
+        pass
+    return None
 
 
 def normalizar_url_api(valor: Any) -> str:
@@ -123,14 +155,14 @@ def _escribir_json(ruta: Path, datos: dict) -> bool:
             return False
 
 
-def api_url() -> str:
-    """URL base de la API segun la prioridad documentada (nunca lanza)."""
+def _api_url_en(ruta_cfg: Path) -> str:
+    """URL base de la API usando ``ruta_cfg`` como ``config.json`` propio."""
     desde_entorno = normalizar_url_api(os.environ.get("MWX_API_URL", ""))
     if desde_entorno:
         return desde_entorno
 
     desde_archivo = normalizar_url_api(
-        _leer_json(ruta_config()).get("api_url", "")
+        _leer_json(ruta_cfg).get("api_url", "")
     )
     if desde_archivo:
         return desde_archivo
@@ -150,14 +182,24 @@ def api_url() -> str:
         return ""
 
 
-def guardar_api_url(valor: Any) -> str:
-    """Guarda la URL en ``config.json``. Devuelve la URL normalizada o ``""``."""
+def _guardar_api_url_en(valor: Any, ruta_cfg: Path) -> str:
+    """Guarda la URL en ``ruta_cfg``. Devuelve la URL normalizada o ``""``."""
     normalizada = normalizar_url_api(valor)
     if not normalizada:
         return ""
-    if _escribir_json(ruta_config(), {"api_url": normalizada}):
+    if _escribir_json(ruta_cfg, {"api_url": normalizada}):
         return normalizada
     return ""
+
+
+def api_url() -> str:
+    """URL base de la API segun la prioridad documentada (nunca lanza)."""
+    return _api_url_en(ruta_config())
+
+
+def guardar_api_url(valor: Any) -> str:
+    """Guarda la URL en ``config.json``. Devuelve la URL normalizada o ``""``."""
+    return _guardar_api_url_en(valor, ruta_config())
 
 
 def _dir_datos() -> Path:
@@ -175,6 +217,8 @@ def _dir_datos() -> Path:
     if desde_entorno:
         return Path(desde_entorno).expanduser()
 
+    if sys.platform == "darwin":
+        return Path.home() / ".mwx_app"
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
         if base:

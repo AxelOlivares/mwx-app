@@ -1,0 +1,58 @@
+MWX COORDINADOR para macOS
+==========================
+
+Requisitos
+----------
+- macOS 14 (Sonoma) o superior en Apple Silicon (arm64; M1/M2/M3/M4).
+- Conexion a internet para iniciar sesion contra el servidor.
+- No necesita Chrome: todo pasa por la API (usuarios, cuentas, campana,
+  actividad/seguridad y releases de los ejecutables).
+
+Instalacion
+-----------
+1. Descomprime el ZIP. Veras una carpeta con:
+   - MWX COORDINADOR.app
+   - config.json
+   - este archivo LEEME_MAC_COORDINADOR.txt
+2. Arrastra MWX COORDINADOR.app a la carpeta Aplicaciones.
+3. Primer arranque: clic derecho sobre MWX COORDINADOR.app > Abrir (o Abrir en
+   el aviso de seguridad) y confirma. La app NO esta firmada ni notarizada,
+   por eso macOS muestra una advertencia la primera vez. Si macOS la bloquea,
+   ejecuta en Terminal:
+     xattr -dr com.apple.quarantine "/Applications/MWX COORDINADOR.app"
+
+Acceso
+------
+Entra con un usuario de MWX APP marcado como coordinador (el mismo usuario y
+contrasena del panel/APP). Si tu usuario aun no es coordinador, un
+administrador debe marcarlo en el panel web (MWX APP -> Usuarios -> Hacer
+coordinador) o definirlo en la variable MWX_COORDINADOR_USERS del servidor.
+
+Configuracion del servidor
+--------------------------
+El ZIP ya incluye un config.json con la direccion del servidor. Tambien puedes
+cambiarla desde la pantalla de la app o editando el archivo:
+
+  {"api_url": "https://mwx-api-production.up.railway.app"}
+
+Se lee, en este orden:
+1. La variable de entorno MWX_API_URL (si existe).
+2. config.json en ~/.mwx_app/config.json.
+3. config.json dentro de MWX COORDINADOR.app (Contents/MacOS o
+   Contents/Resources), en la raiz del .app o junto a MWX COORDINADOR.app.
+4. La configuracion del servidor por defecto.
+
+La carpeta ~/.mwx_coordinador/ guarda solo datos de ESTE equipo (sesion,
+machine_id y preferencias); no almacena cuentas ni contrasenas.
+
+Actualizaciones
+---------------
+MWX COORDINADOR no tiene autoactualizador. Cuando el administrador publique
+una version nueva, descarga el ZIP nuevo desde el panel de administracion o
+desde la pagina de releases, cierra la app y reemplaza MWX COORDINADOR.app en
+Aplicaciones conservando tu config.json.
+
+Privacidad
+----------
+El ZIP NO incluye cuentas, cookies, contrasenas ni el archivo .env. No
+compartas el ZIP junto con datos de cuentas.

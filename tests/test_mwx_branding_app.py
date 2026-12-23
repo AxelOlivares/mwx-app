@@ -854,6 +854,41 @@ def run(check) -> None:
         )
 
         # ------------------------------------------------------------------
+        # Ventana acotada a pantallas chicas + rueda del raton del panel
+        # ------------------------------------------------------------------
+        geo_chica = branding_app._geometria_ventana(1024, 600)
+        check(
+            "ventana: geometria y minimo se acotan a una pantalla chica",
+            geo_chica[0] <= 1024
+            and geo_chica[1] <= 600
+            and geo_chica[4] <= 1024
+            and geo_chica[5] <= 600
+            and geo_chica[4] <= geo_chica[0] <= 1024
+            and geo_chica[5] <= geo_chica[1] <= 600,
+            str(geo_chica),
+        )
+        geo_normal = branding_app._geometria_ventana(1920, 1080)
+        check(
+            "ventana: en escritorio normal conserva 1320x900 y minimo 1080x700",
+            geo_normal[:2] == (1320, 900)
+            and geo_normal[4:] == (1080, 700)
+            and geo_normal[0] <= 1920
+            and geo_normal[1] <= 1080,
+            str(geo_normal),
+        )
+        fuente_app_branding = (RAIZ / "mwx_branding" / "app.py").read_text(
+            encoding="utf-8"
+        )
+        check(
+            "ventana: rueda del detalle sin bind_all global y con limpieza",
+            'bind_all("<MouseWheel>"' not in fuente_app_branding
+            and "unbind_all" not in fuente_app_branding
+            and "_rueda_bindings" in fuente_app_branding
+            and "_limpiar_rueda_detalle" in fuente_app_branding
+            and "_limpiar_rueda_detalle()" in fuente_app_branding,
+        )
+
+        # ------------------------------------------------------------------
         # Smoke de Tkinter (si hay display)
         # ------------------------------------------------------------------
         try:
@@ -966,6 +1001,20 @@ def run(check) -> None:
                         and app._valores_fila(app.cuentas[0])[0] == "☐",
                     )
                     app._restaurar_ia()
+                    check(
+                        "app: rueda del detalle limitada al panel (sin bind_all)",
+                        hasattr(app, "_rueda_bindings")
+                        and len(app._rueda_bindings) > 0
+                        and getattr(app, "_lienzo_detalle", None) is not None
+                        and 'bind_all("<MouseWheel>"' not in fuente_app_branding,
+                        f"bindings={len(getattr(app, '_rueda_bindings', []) or [])}",
+                    )
+                    app._destruir()
+                    check(
+                        "app: rueda del detalle se limpia al destruir",
+                        getattr(app, "_rueda_bindings", None) == [],
+                        str(getattr(app, "_rueda_bindings", None)),
+                    )
                 except Exception as error:
                     check(
                         "app: smoke del login sin excepciones",

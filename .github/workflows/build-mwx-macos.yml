@@ -1,7 +1,17 @@
-name: Build MWX APP macOS
+name: Build MWX macOS (APP, BRANDING, COORDINADOR)
 
 on:
   workflow_dispatch:
+    inputs:
+      app:
+        description: "App a compilar (todas = las 3)"
+        type: choice
+        default: todas
+        options:
+          - todas
+          - mwx_app
+          - mwx_branding
+          - mwx_coordinador
   push:
     branches:
       - "macos-build*"
@@ -10,24 +20,115 @@ permissions:
   contents: write
 
 jobs:
+  preparar:
+    name: Leer versiones y armar matriz
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.matrix.outputs.build }}
+      releases: ${{ steps.matrix.outputs.releases }}
+    steps:
+      - name: Descargar codigo
+        uses: actions/checkout@v4
+
+      - name: Leer __version__ de cada app
+        id: matrix
+        env:
+          SOLO_APP: ${{ github.event.inputs.app || 'todas' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          APPS = [
+              {
+                  "app": "mwx_app",
+                  "nombre": "MWX APP",
+                  "prefijo": "MWX-APP",
+                  "spec": "mwx_app.spec",
+                  "leeme": "LEEME_MAC.txt",
+              },
+              {
+                  "app": "mwx_branding",
+                  "nombre": "MWX BRANDING",
+                  "prefijo": "MWX-BRANDING",
+                  "spec": "mwx_branding.spec",
+                  "leeme": "LEEME_MAC_BRANDING.txt",
+              },
+              {
+                  "app": "mwx_coordinador",
+                  "nombre": "MWX COORDINADOR",
+                  "prefijo": "MWX-COORDINADOR",
+                  "spec": "mwx_coordinador.spec",
+                  "leeme": "LEEME_MAC_COORDINADOR.txt",
+              },
+          ]
+          solo = (os.environ.get("SOLO_APP") or "todas").strip()
+          filas = []
+          releases = []
+          for info in APPS:
+              if solo not in ("", "todas", info["app"]):
+                  continue
+              texto = Path(info["app"], "__init__.py").read_text(encoding="utf-8")
+              encontrado = re.search(
+                  r"^__version__\s*=\s*['\"]([^'\"]+)['\"]", texto, re.M
+              )
+              version = encontrado.group(1) if encontrado else "0.0.0"
+              base = {
+                  "app": info["app"],
+                  "label": info["nombre"],
+                  "prefijo": info["prefijo"],
+                  "spec": info["spec"],
+                  "app_name": info["nombre"],
+                  "leeme": info["leeme"],
+                  "version": version,
+              }
+              filas.append(
+                  dict(
+                      base,
+                      runner="macos-15",
+                      arch="arm64",
+                      artifact=f"{info['prefijo']}-mac-arm64-{version}.zip",
+                      continue_on_error=False,
+                  )
+              )
+              if info["app"] == "mwx_app":
+                  # Intel es opcional/secundario: si falla no bloquea el release arm64.
+                  filas.append(
+                      dict(
+                          base,
+                          runner="macos-15-intel",
+                          arch="intel",
+                          artifact=f"{info['prefijo']}-mac-intel-{version}.zip",
+                          continue_on_error=True,
+                      )
+                  )
+              releases.append(
+                  {
+                      "app": info["app"],
+                      "nombre": info["nombre"],
+                      "prefijo": info["prefijo"],
+                      "version": version,
+                      "tag": f"macos-{info['app']}-{version}",
+                      "titulo": f"{info['nombre']} macOS {version} (Apple Silicon)",
+                  }
+              )
+          print("build=" + json.dumps({"include": filas}, separators=(",", ":")))
+          print(
+              "releases="
+              + json.dumps({"include": releases}, separators=(",", ":"))
+          )
+          PY
+
   build:
-    name: Build macOS (${{ matrix.arch }})
+    name: ${{ matrix.label }} (${{ matrix.arch }})
+    needs: preparar
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.continue_on_error }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          # macOS 14/13 ya estan retirados de GitHub Actions (2026). Usar los
-          # labels vigentes: macos-15 (arm64) y macos-15-intel (x86_64).
-          - runner: macos-15
-            arch: arm64
-            artifact: MWX-APP-mac-arm64-1.1.4.zip
-            continue_on_error: false
-          - runner: macos-15-intel
-            arch: intel
-            artifact: MWX-APP-mac-intel-1.1.4.zip
-            continue_on_error: true
+      matrix: ${{ fromJson(needs.preparar.outputs.build) }}
     steps:
       - name: Descargar codigo
         uses: actions/checkout@v4
@@ -38,8 +139,7 @@ jobs:
           python-version: "3.11"
 
       - name: Verificar Tkinter
-        run: |
-          python -c "import tkinter; print('Tk version:', tkinter.TkVersion)"
+        run: python -c "import tkinter; print('Tk version:', tkinter.TkVersion)"
 
       - name: Instalar dependencias
         run: |
@@ -52,36 +152,45 @@ jobs:
           if [ ! -f assets/mwx_logo.png ] || [ ! -f assets/mwx_app.ico ]; then
             python assets/generar_icono.py
           fi
-          if [ ! -f assets/mwx_app.icns ]; then
-            python - <<'PY'
-          from pathlib import Path
-
-          from PIL import Image
-
-          raiz = Path("assets")
-          imagen = Image.open(raiz / "mwx_logo.png").convert("RGBA")
-          if imagen.size != (1024, 1024):
-              imagen = imagen.resize((1024, 1024), Image.LANCZOS)
-          imagen.save(raiz / "mwx_app.icns", format="ICNS")
-          print("assets/mwx_app.icns generado")
-          PY
-          fi
+          python assets/generar_icns.py
+          ls -lh assets/*.icns
 
       - name: Empaquetar con PyInstaller
-        run: python -m PyInstaller --noconfirm --clean mwx_app.spec
+        run: python -m PyInstaller --noconfirm --clean "${{ matrix.spec }}"
+
+      - name: Selftest del bundle
+        run: |
+          set -euo pipefail
+          APP_PATH="dist/${{ matrix.app_name }}.app/Contents/MacOS/${{ matrix.app_name }}"
+          test -x "$APP_PATH"
+          OUT="dist/selftest-${{ matrix.app }}-mac-${{ matrix.arch }}-${{ matrix.version }}.json"
+          mkdir -p "$RUNNER_TEMP/mwx_selftest_data"
+          "$APP_PATH" --selftest --selftest-out "$OUT" --data-dir "$RUNNER_TEMP/mwx_selftest_data"
+          cat "$OUT"
+          python - "$OUT" <<'PY'
+          import json
+          import sys
+
+          datos = json.load(open(sys.argv[1], encoding="utf-8"))
+          if not datos.get("ok"):
+              raise SystemExit("selftest fallo: " + str(datos.get("error") or datos))
+          print("selftest OK:", datos.get("version"))
+          PY
 
       - name: Crear ZIP con ditto
         run: |
           set -euo pipefail
           ARQ="$(uname -m)"
-          CARPETA="dist/MWX-APP-mac-${ARQ}-1.1.4"
+          CARPETA="dist/${{ matrix.prefijo }}-mac-${ARQ}-${{ matrix.version }}"
           rm -rf "$CARPETA"
           mkdir -p "$CARPETA"
-          cp -R "dist/MWX APP.app" "$CARPETA/"
+          cp -R "dist/${{ matrix.app_name }}.app" "$CARPETA/"
           if [ -f config.json ]; then
             cp config.json "$CARPETA/"
+          else
+            printf '{"api_url": "%s"}\n' "https://mwx-api-production.up.railway.app" > "$CARPETA/config.json"
           fi
-          cp LEEME_MAC.txt "$CARPETA/"
+          cp "${{ matrix.leeme }}" "$CARPETA/"
           ditto -c -k --sequesterRsrc --keepParent "$CARPETA" "${{ matrix.artifact }}"
           ls -lh "${{ matrix.artifact }}"
 
@@ -92,11 +201,21 @@ jobs:
           path: ${{ matrix.artifact }}
           if-no-files-found: error
 
+      - name: Subir selftest
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-${{ matrix.app }}-${{ matrix.arch }}
+          path: dist/selftest-${{ matrix.app }}-mac-${{ matrix.arch }}-${{ matrix.version }}.json
+          if-no-files-found: warn
+
   release:
-    name: Publicar release de macOS
-    needs: build
+    name: Release ${{ matrix.nombre }} ${{ matrix.version }}
+    needs: [preparar, build]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.preparar.outputs.releases) }}
     steps:
       - name: Descargar artifacts
         uses: actions/download-artifact@v4
@@ -105,25 +224,61 @@ jobs:
           merge-multiple: true
 
       - name: Verificar ZIPs
+        env:
+          APP: ${{ matrix.app }}
+          PREFIJO: ${{ matrix.prefijo }}
+          VERSION: ${{ matrix.version }}
         run: |
           set -euo pipefail
           ls -lh dist
-          compgen -G "dist/*.zip" > /dev/null || { echo "No hay ZIPs para publicar"; exit 1; }
+          ARM64_ZIP="dist/${PREFIJO}-mac-arm64-${VERSION}.zip"
+          ARM64_SELFTEST="dist/selftest-${APP}-mac-arm64-${VERSION}.json"
+          # El release SIEMPRE exige el build Apple Silicon (arm64) de ESTA
+          # app/version: si fallo, no se publica nada (el Intel opcional de
+          # MWX APP puede faltar sin bloquear este release).
+          test -s "$ARM64_ZIP" || {
+            echo "ERROR: falta el ZIP arm64 ${ARM64_ZIP} (el build Apple Silicon no termino); no se publica ${PREFIJO} ${VERSION}"
+            exit 1
+          }
+          test -s "$ARM64_SELFTEST" || {
+            echo "ERROR: falta el selftest arm64 ${ARM64_SELFTEST}; no se publica ${PREFIJO} ${VERSION}"
+            exit 1
+          }
+          python3 - "$ARM64_SELFTEST" <<'PY'
+          import json
+          import sys
+
+          datos = json.load(open(sys.argv[1], encoding="utf-8"))
+          if not datos.get("ok"):
+              raise SystemExit(
+                  "selftest arm64 no OK: " + str(datos.get("error") or datos)
+              )
+          print("selftest arm64 OK:", datos.get("version"))
+          PY
+          compgen -G "dist/${PREFIJO}-mac-arm64-${VERSION}.zip" > /dev/null || {
+            echo "No hay ZIP arm64 de ${PREFIJO} ${VERSION} para publicar"
+            exit 1
+          }
 
       - name: Crear o actualizar release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: macos-1.1.4
-          name: MWX APP macOS 1.1.4
-          files: dist/*.zip
+          tag_name: ${{ matrix.tag }}
+          name: ${{ matrix.titulo }}
+          files: |
+            dist/${{ matrix.prefijo }}-mac-*.zip
+            dist/selftest-${{ matrix.app }}-mac-*.json
           body: |
-            MWX APP 1.1.4 para macOS.
+            ${{ matrix.nombre }} ${{ matrix.version }} para macOS.
 
-            - Apple Silicon (arm64) e Intel (x86_64), segun el ZIP descargado.
-            - Requiere macOS 11+ y Google Chrome instalado.
+            - Apple Silicon (arm64) en macOS 14 (Sonoma) o superior.
+              MWX APP tambien publica un ZIP Intel (x86_64) opcional.
+            - Requiere Google Chrome instalado (MWX COORDINADOR no lo necesita).
             - La app NO esta firmada ni notarizada: primer arranque con
-              clic derecho > Abrir.
-            - La actualizacion en macOS es MANUAL: descarga el ZIP nuevo y
-              reemplaza MWX APP.app (no se autoactualiza como en Windows).
-            - Los ZIP incluyen config.json y LEEME_MAC.txt; NO incluyen
-              cuentas, cookies, contrasenas ni .env.
+              clic derecho > Abrir (o `xattr -dr com.apple.quarantine`).
+            - MWX APP revisa y aplica actualizaciones de macOS al abrir;
+              MWX BRANDING y MWX COORDINADOR se actualizan reemplazando el .app
+              con el ZIP nuevo.
+            - Los ZIP incluyen el .app, config.json y LEEME_MAC*.txt; NO
+              incluyen cuentas, cookies, contrasenas ni .env.
+            - Cada ZIP se verifico con `--selftest` en el runner (JSON adjunto).

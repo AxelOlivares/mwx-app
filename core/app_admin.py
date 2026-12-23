@@ -60,7 +60,28 @@ CONFIG_DEFECTO = {
     "conteo_por_rol": {},
     "imagenes_por_cuenta": -1,
     "probabilidad_imagen": 100,
+    # Flota local del dashboard (secciones a activar y opciones avanzadas).
+    "secciones": [],
+    "usar_proxy": False,
+    "proxies_pais": "mexico",
+    "capturar_url": True,
+    "dar_like": False,
+    "permitir_pausadas": False,
+    "esperar_captcha_seg": 0,
 }
+
+# Claves de flota local: al ACTUALIZAR una fila existente, si el payload no
+# las trae (p. ej. un coordinador viejo) se conserva el valor de la BD en vez
+# de pisarlo con los defaults. Los defaults solo aplican al crear la fila.
+_CLAVES_FLOTA_LOCAL = (
+    "secciones",
+    "usar_proxy",
+    "proxies_pais",
+    "capturar_url",
+    "dar_like",
+    "permitir_pausadas",
+    "esperar_captcha_seg",
+)
 
 # Roles del reparto de acciones por cuenta (el orden es el de la UI).
 ROLES_REPARTO = ("hashtags", "cita", "rt", "comentario", "like")
@@ -147,6 +168,49 @@ def normalizar_probabilidad_imagen(valor) -> int:
     except (TypeError, ValueError):
         return 100
     return max(0, min(100, numero))
+
+
+# Secciones validas de la flota local (las mismas de `core.secciones`).
+SECCIONES_FLOTA_VALIDAS = ("CI", "IP", "LIB", "JUS")
+
+
+def normalizar_secciones_flota(valor) -> list:
+    """Lista de secciones CI/IP/LIB/JUS a activar (orden canonico, sin reps).
+
+    Acepta list/tuple, dict o string (JSON o texto separado). Vacia = []
+    (modo historico del ejecutable: solo Tier 1). Nunca lanza."""
+    datos = valor
+    if isinstance(datos, str):
+        texto = datos.strip()
+        if texto.startswith(("[", "{")):
+            try:
+                datos = json.loads(texto)
+            except Exception:
+                datos = []
+        elif texto:
+            datos = re.split(r"[\s,;|]+", texto)
+        else:
+            datos = []
+    if isinstance(datos, dict):
+        datos = list(datos.keys())
+    elif isinstance(datos, set):
+        datos = list(datos)
+    if not isinstance(datos, (list, tuple)):
+        return []
+    salida: list = []
+    for item in datos:
+        clave = normalizar_seccion(item)
+        if clave in SECCIONES_FLOTA_VALIDAS and clave not in salida:
+            salida.append(clave)
+    return [clave for clave in SECCIONES_FLOTA_VALIDAS if clave in salida]
+
+
+def normalizar_proxies_pais(valor) -> str:
+    """Pais de proxies para la campana local (texto corto, default mexico)."""
+    texto = _texto(valor).lower()
+    if not texto:
+        return "mexico"
+    return texto[:20]
 
 TIER_OPCIONES = {
     "Todos": "",
@@ -800,21 +864,9 @@ def asignar_todas_seccion(usuario_id, seccion) -> dict:
 # ============================ CONFIGURACION ============================
 
 
-def obtener_config_app(usuario_id) -> dict:
+def _config_desde_fila(fila) -> dict:
+    """Config completa (efectiva) leida de una fila `AppConfig`."""
     config = dict(CONFIG_DEFECTO)
-    try:
-        with obtener_sesion() as db:
-            fila = (
-                db.query(AppConfig)
-                .filter(AppConfig.usuario_id == int(usuario_id))
-                .first()
-            )
-    except (SQLAlchemyError, TypeError, ValueError):
-        return config
-
-    if fila is None:
-        return config
-
     sin_imagenes_fila = getattr(fila, "sin_imagenes", True)
     reparto_modo = normalizar_reparto_modo(getattr(fila, "reparto_modo", "numero"))
     config.update(
@@ -848,9 +900,55 @@ def obtener_config_app(usuario_id) -> dict:
             "probabilidad_imagen": normalizar_probabilidad_imagen(
                 getattr(fila, "probabilidad_imagen", 100)
             ),
+            "secciones": normalizar_secciones_flota(
+                _lista_json(getattr(fila, "secciones", "[]"))
+            ),
+            "usar_proxy": (
+                False
+                if getattr(fila, "usar_proxy", None) is None
+                else _bool(getattr(fila, "usar_proxy"))
+            ),
+            "proxies_pais": normalizar_proxies_pais(
+                getattr(fila, "proxies_pais", "mexico")
+            ),
+            "capturar_url": (
+                True
+                if getattr(fila, "capturar_url", None) is None
+                else _bool(getattr(fila, "capturar_url"))
+            ),
+            "dar_like": (
+                False
+                if getattr(fila, "dar_like", None) is None
+                else _bool(getattr(fila, "dar_like"))
+            ),
+            "permitir_pausadas": (
+                False
+                if getattr(fila, "permitir_pausadas", None) is None
+                else _bool(getattr(fila, "permitir_pausadas"))
+            ),
+            "esperar_captcha_seg": _entero(
+                getattr(fila, "esperar_captcha_seg", 0), 0, 0, 900
+            ),
         }
     )
     return config
+
+
+def obtener_config_app(usuario_id) -> dict:
+    config = dict(CONFIG_DEFECTO)
+    try:
+        with obtener_sesion() as db:
+            fila = (
+                db.query(AppConfig)
+                .filter(AppConfig.usuario_id == int(usuario_id))
+                .first()
+            )
+    except (SQLAlchemyError, TypeError, ValueError):
+        return config
+
+    if fila is None:
+        return config
+    return _config_desde_fila(fila)
 
 
 def guardar_config_app(usuario_id, datos: dict) -> dict:
@@ -881,6 +979,13 @@ def guardar_config_app(usuario_id, datos: dict) -> dict:
     probabilidad_imagen = normalizar_probabilidad_imagen(
         datos.get("probabilidad_imagen", 100)
     )
+    secciones = normalizar_secciones_flota(datos.get("secciones"))
+    usar_proxy = _bool(datos.get("usar_proxy", False))
+    proxies_pais = normalizar_proxies_pais(datos.get("proxies_pais", "mexico"))
+    capturar_url = _bool(datos.get("capturar_url", True))
+    dar_like = _bool(datos.get("dar_like", False))
+    permitir_pausadas = _bool(datos.get("permitir_pausadas", False))
+    esperar_captcha_seg = _entero(datos.get("esperar_captcha_seg", 0), 0, 0, 900)
     valores = {
         "hashtags": hashtags,
         "contexto": _texto(datos.get("contexto")),
@@ -901,6 +1006,13 @@ def guardar_config_app(usuario_id, datos: dict) -> dict:
         "conteo_por_rol": conteo_por_rol,
         "imagenes_por_cuenta": imagenes_por_cuenta,
         "probabilidad_imagen": probabilidad_imagen,
+        "secciones": secciones,
+        "usar_proxy": usar_proxy,
+        "proxies_pais": proxies_pais,
+        "capturar_url": capturar_url,
+        "dar_like": dar_like,
+        "permitir_pausadas": permitir_pausadas,
+        "esperar_captcha_seg": esperar_captcha_seg,
     }
 
     try:
@@ -911,6 +1023,11 @@ def guardar_config_app(usuario_id, datos: dict) -> dict:
             if fila is None:
                 fila = AppConfig(usuario_id=uid)
                 db.add(fila)
+            else:
+                base_actual = _config_desde_fila(fila)
+                for clave in _CLAVES_FLOTA_LOCAL:
+                    if clave not in datos:
+                        valores[clave] = base_actual[clave]
             fila.hashtags = json.dumps(valores["hashtags"], ensure_ascii=False)
             fila.contexto = valores["contexto"]
             fila.narrativa = valores["narrativa"]
@@ -930,6 +1047,15 @@ def guardar_config_app(usuario_id, datos: dict) -> dict:
             )
             fila.imagenes_por_cuenta = valores["imagenes_por_cuenta"]
             fila.probabilidad_imagen = valores["probabilidad_imagen"]
+            fila.secciones = json.dumps(
+                valores["secciones"], ensure_ascii=False
+            )
+            fila.usar_proxy = valores["usar_proxy"]
+            fila.proxies_pais = valores["proxies_pais"]
+            fila.capturar_url = valores["capturar_url"]
+            fila.dar_like = valores["dar_like"]
+            fila.permitir_pausadas = valores["permitir_pausadas"]
+            fila.esperar_captcha_seg = valores["esperar_captcha_seg"]
     except SQLAlchemyError:
         return {
             "ok": False,
@@ -1206,12 +1332,15 @@ __all__ = [
     "MIN_PASSWORD",
     "ROLES_REPARTO",
     "SECCIONES",
+    "SECCIONES_FLOTA_VALIDAS",
     "TIER_CORTO",
     "TIER_OPCIONES",
     "normalizar_conteo_por_rol",
     "normalizar_imagenes_por_cuenta",
     "normalizar_probabilidad_imagen",
+    "normalizar_proxies_pais",
     "normalizar_reparto_modo",
+    "normalizar_secciones_flota",
     "asignar_todas_seccion",
     "cambiar_coordinador_usuario",
     "cambiar_estado_usuario",

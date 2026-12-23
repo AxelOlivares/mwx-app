@@ -214,7 +214,7 @@ def _probar_releases(check) -> None:
     )
     check(
         "releases: version_actual de coordinador",
-        releases.version_actual("coordinador") == "1.0.1",
+        releases.version_actual("coordinador") == "1.0.2",
         releases.version_actual("coordinador"),
     )
     check(
@@ -868,6 +868,25 @@ def _probar_ui(check) -> None:
             app.tab_releases.var_version.get() == "1.1.8-mac-arm64",
             app.tab_releases.var_version.get(),
         )
+        from mwx_coordinador import __version__ as coord_version
+        from mwx_coordinador.app import VERSIONES_DEFECTO
+
+        check(
+            "ui: versiones por defecto actuales y coordinador usa __version__",
+            VERSIONES_DEFECTO.get("mwx_app") == "1.1.10"
+            and VERSIONES_DEFECTO.get("branding") == "1.0.11"
+            and VERSIONES_DEFECTO.get("coordinador") == coord_version,
+            str(VERSIONES_DEFECTO),
+        )
+        app.tab_releases.var_plataforma.set("Windows (.exe)")
+        app.tab_releases.var_version.set("9.9.9")
+        app.tab_releases._consultar()
+        root.update()
+        check(
+            "ui: version_actual de la API pisa una version precargada obsoleta",
+            app.tab_releases.var_version.get() == "1.1.8",
+            app.tab_releases.var_version.get(),
+        )
         check(
             "ui: estado de la barra inferior se actualiza",
             isinstance(app._var_estado.get(), str),
@@ -1272,6 +1291,367 @@ def _probar_ui_campana_multi(check) -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _probar_ui_campana_copias_y_flota(check) -> None:
+    import tkinter as tk
+
+    from mwx_coordinador import app as coord_app
+    from mwx_coordinador.app import CoordinadorApp, _activar_dpi_awareness
+
+    class _FakeCopias:
+        def __init__(self):
+            self.usuarios = [
+                {
+                    "id": 1,
+                    "username": "operador",
+                    "nombre": "Operador",
+                    "activo": True,
+                    "es_coordinador": False,
+                    "cuentas": 1,
+                },
+                {
+                    "id": 2,
+                    "username": "segundo",
+                    "nombre": "Segundo",
+                    "activo": True,
+                    "es_coordinador": False,
+                    "cuentas": 0,
+                },
+            ]
+            base = {
+                "hashtags": ["#uno"],
+                "contexto": "ctx",
+                "narrativa": "",
+                "urls": ["https://x.com/a/status/1"],
+                "texto_base": "",
+                "acciones_por_cuenta": 10,
+                "pausa_seg": 2,
+                "duracion_min": 60,
+                "limite_dia": 49,
+                "navegadores": 1,
+                "sin_imagenes": True,
+                "imagenes": ["foto.png"],
+                "permitir_ajustes": False,
+                "reparto_modo": "numero",
+                "conteo_por_rol": {"hashtags": 2, "cita": 1},
+                "imagenes_por_cuenta": 1,
+                "probabilidad_imagen": 50,
+            }
+            self.configs = {
+                1: dict(base),
+                2: dict(base, hashtags=["#dos"], imagenes=["vieja.png"]),
+            }
+            self.imagenes = {
+                1: {"foto.png": b"PNGDATA"},
+                2: {"vieja.png": b"VIEJA"},
+            }
+            self.asignaciones = {1: [10], 2: []}
+            self.guardadas: list = []
+            self.subidas: list = []
+            self.eliminadas: list = []
+
+        def listar_usuarios(self, token):
+            return [dict(u) for u in self.usuarios]
+
+        def listar_asignaciones(self, token, uid):
+            return list(self.asignaciones.get(int(uid), []))
+
+        def listar_cuentas(self, token, **kwargs):
+            return []
+
+        def obtener_config(self, token, uid):
+            return dict(self.configs.get(int(uid)) or {})
+
+        def guardar_config(self, token, uid, datos):
+            self.configs[int(uid)] = dict(datos)
+            self.guardadas.append((int(uid), dict(datos)))
+            return dict(datos)
+
+        def descargar_imagen(self, token, uid, nombre):
+            return self.imagenes.get(int(uid), {}).get(nombre, b"")
+
+        def subir_imagen(self, token, uid, filename, contenido):
+            self.imagenes.setdefault(int(uid), {})[filename] = contenido
+            self.subidas.append((int(uid), filename, contenido))
+            cfg = self.configs.setdefault(int(uid), {})
+            cfg["imagenes"] = list(cfg.get("imagenes") or []) + [filename]
+            return {"ok": True, "imagenes": cfg["imagenes"], "errores": []}
+
+        def eliminar_imagen(self, token, uid, nombre):
+            self.imagenes.get(int(uid), {}).pop(nombre, None)
+            self.eliminadas.append((int(uid), nombre))
+            cfg = self.configs.setdefault(int(uid), {})
+            cfg["imagenes"] = [
+                n for n in (cfg.get("imagenes") or []) if n != nombre
+            ]
+            return {"ok": True}
+
+        def tipos_evento(self, token):
+            return []
+
+        def listar_eventos(self, token, uid=None, tipo="", limite=50):
+            return []
+
+        def listar_releases(self, token, app="mwx_app", plataforma="", limite=20):
+            return {"releases": [], "version_actual": ""}
+
+    tmp = Path(tempfile.mkdtemp(prefix="mwxcoord_ui_copias_"))
+    env_previo = {
+        clave: os.environ.get(clave)
+        for clave in ("MWX_COORDINADOR_DATA_DIR", "MWX_DATA_DIR", "MWX_API_URL")
+    }
+    os.environ["MWX_COORDINADOR_DATA_DIR"] = str(tmp)
+    os.environ["MWX_DATA_DIR"] = str(tmp)
+    os.environ["MWX_API_URL"] = "https://ejemplo.invalid"
+    root = None
+    try:
+        _activar_dpi_awareness()
+        root = tk.Tk()
+        root.withdraw()
+        app = CoordinadorApp(root, auto_reconectar=False)
+        root.update()
+        cliente = _FakeCopias()
+        app._aplicar_sesion(
+            {
+                "cliente": cliente,
+                "token": "tok",
+                "usuario": {"username": "operador", "nombre": "Operador"},
+                "reconectado": False,
+            }
+        )
+        root.update()
+        tab = app.tab_campana
+        tab.recargar()
+        root.update()
+
+        # Origen real = usuario 2 aunque el primer seleccionado sea el usuario 1.
+        tab.lst_usuarios.selection_clear(0, "end")
+        tab.lst_usuarios.selection_set(1)
+        tab._cargar_config()
+        root.update()
+        check(
+            "ui copias: el origen se carga del usuario elegido (2)",
+            tab._origen_config_uid == 2 and tab.lbl_usuario_info.cget("text"),
+            str(tab._origen_config_uid),
+        )
+        tab.lst_usuarios.selection_clear(0, "end")
+        tab.lst_usuarios.selection_set(0)
+        tab.lst_usuarios.selection_set(1)
+        root.update()
+        preguntas: list = []
+        ask_original = coord_app.messagebox.askyesno
+
+        def _ask_falso(*args, **kwargs):
+            preguntas.append(args[1] if len(args) > 1 else "")
+            return False
+
+        coord_app.messagebox.askyesno = _ask_falso
+        try:
+            guardadas_previas = len(cliente.guardadas)
+            tab._guardar()
+            texto_dialogo = preguntas[-1] if preguntas else ""
+            check(
+                "ui copias: confirmacion usa el origen real (no el primer seleccionado)",
+                len(preguntas) == 1
+                and "Origen: @segundo" in texto_dialogo
+                and "Origen: @operador" not in texto_dialogo
+                and "Destinatarios:" in texto_dialogo
+                and "@operador" in texto_dialogo,
+                texto_dialogo[:240],
+            )
+            check(
+                "ui copias: si se cancela la confirmacion no guarda nada",
+                len(cliente.guardadas) == guardadas_previas,
+            )
+
+            # Un solo destinatario distinto del origen TAMBIEN confirma.
+            tab.lst_usuarios.selection_clear(0, "end")
+            tab.lst_usuarios.selection_set(0)
+            preguntas.clear()
+            tab._guardar()
+            texto_uno = preguntas[-1] if preguntas else ""
+            check(
+                "ui copias: un solo destinatario distinto del origen confirma",
+                len(preguntas) == 1
+                and "Origen: @segundo" in texto_uno
+                and "@operador" in texto_uno
+                and len(cliente.guardadas) == guardadas_previas
+                and not tab._guardando,
+                texto_uno[:240],
+            )
+
+            # Aceptar la copia a un destinatario la aplica de verdad.
+            tarea_original = app.tarea
+
+            def _tarea_sincrona(funcion, al_terminar):
+                try:
+                    resultado = funcion()
+                except Exception as error:
+                    al_terminar(None, error)
+                else:
+                    al_terminar(resultado, None)
+
+            coord_app.messagebox.askyesno = lambda *a, **k: True
+            app.tarea = _tarea_sincrona
+            try:
+                tab._guardar()
+            finally:
+                app.tarea = tarea_original
+            check(
+                "ui copias: aceptar aplica la configuracion al destinatario unico",
+                any(uid == 1 for uid, _ in cliente.guardadas)
+                and not tab._guardando,
+                str((cliente.guardadas[-1][0] if cliente.guardadas else None, tab._guardando)),
+            )
+        finally:
+            coord_app.messagebox.askyesno = ask_original
+
+        # Imagenes: si falla la descarga/validacion NO se borran las viejas.
+        cliente.configs[2] = {"hashtags": ["#dos"], "imagenes": ["vieja.png"]}
+        cliente.imagenes[2] = {"vieja.png": b"VIEJA"}
+        cliente.imagenes[1] = {"foto.png": b"OK", "foto2.png": b""}
+        cliente.subidas.clear()
+        cliente.eliminadas.clear()
+        resultado_img = tab._aplicar_config_a_usuarios(
+            [(2, "segundo")],
+            1,
+            {"hashtags": "#uno", "imagenes": ["foto.png", "foto2.png"]},
+            ["foto.png", "foto2.png"],
+        )
+        check(
+            "ui copias: fallo de descarga conserva imagenes viejas del destino",
+            bool(resultado_img.get("avisos"))
+            and cliente.configs[2].get("imagenes") == ["vieja.png"]
+            and not any(uid == 2 for uid, _ in cliente.eliminadas)
+            and not any(uid == 2 for uid, _ in cliente.subidas),
+            str(
+                (
+                    resultado_img,
+                    cliente.configs[2].get("imagenes"),
+                    cliente.eliminadas,
+                    cliente.subidas,
+                )
+            ),
+        )
+        # Excepcion al descargar: mismo comportamiento seguro.
+        cliente.subidas.clear()
+        cliente.eliminadas.clear()
+        descargar_original = cliente.descargar_imagen
+
+        def _descargar_falla(token, uid, nombre):
+            if int(uid) == 1 and nombre == "foto.png":
+                raise RuntimeError("red caida")
+            return descargar_original(token, uid, nombre)
+
+        cliente.descargar_imagen = _descargar_falla
+        try:
+            resultado_exc = tab._aplicar_config_a_usuarios(
+                [(2, "segundo")],
+                1,
+                {"hashtags": "#uno", "imagenes": ["foto.png"]},
+                ["foto.png"],
+            )
+        finally:
+            cliente.descargar_imagen = descargar_original
+        check(
+            "ui copias: excepcion al descargar conserva imagenes viejas",
+            bool(resultado_exc.get("avisos"))
+            and cliente.configs[2].get("imagenes") == ["vieja.png"]
+            and not any(uid == 2 for uid, _ in cliente.eliminadas)
+            and not any(uid == 2 for uid, _ in cliente.subidas),
+            str(resultado_exc),
+        )
+
+        # Vista previa plegada por defecto y ... flota local desplazable.
+        try:
+            root.deiconify()
+            root.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
+        app.notebook.select(tab)
+        root.update()
+        tab.mini.select(2)
+        root.update()
+        check(
+            "ui campana: vista previa plegada por defecto con boton Ver resumen",
+            not tab._marco_preview_cfg.winfo_ismapped()
+            and "resumen" in str(tab.btn_toggle_preview.cget("text")).lower(),
+        )
+        tab._alternar_preview_cfg()
+        root.update_idletasks()
+        visible_abierta = bool(tab._marco_preview_cfg.winfo_ismapped())
+        tab._alternar_preview_cfg()
+        root.update_idletasks()
+        check(
+            "ui campana: el boton pliega y despliega la vista previa",
+            visible_abierta and not tab._marco_preview_cfg.winfo_ismapped(),
+            f"abierta={visible_abierta} cerrada={tab._marco_preview_cfg.winfo_ismapped()}",
+        )
+        for geo in ("1280x750+0+0", "1240x660+0+0"):
+            try:
+                root.geometry(geo)
+                root.update_idletasks()
+                root.update()
+            except tk.TclError:
+                continue
+            tab.mini.select(2)
+            root.update_idletasks()
+            root.update()
+            lienzo = tab.lienzo_flota
+            marco = tab.marco_flota
+            spin = tab.spin_esperar_captcha
+            btn = tab.btn_guardar
+            lienzo.yview_moveto(1.0)
+            root.update_idletasks()
+            root.update()
+            canvas_top = lienzo.winfo_rooty()
+            canvas_bottom = canvas_top + lienzo.winfo_height()
+            spin_top = spin.winfo_rooty()
+            spin_bottom = spin_top + spin.winfo_height()
+            root_top = root.winfo_rooty()
+            root_bottom = root_top + root.winfo_height()
+            btn_top = btn.winfo_rooty()
+            btn_bottom = btn_top + btn.winfo_height()
+            check(
+                f"ui flota local {geo}: ultimo campo alcanzable con scroll",
+                lienzo.winfo_height() > 40
+                and spin.winfo_ismapped() == 1
+                and spin_top >= canvas_top - 2
+                and spin_bottom <= canvas_bottom + 4
+                and lienzo.yview()[1] >= 0.999,
+                str(
+                    (
+                        lienzo.winfo_height(),
+                        marco.winfo_reqheight(),
+                        (canvas_top, canvas_bottom),
+                        (spin_top, spin_bottom),
+                        lienzo.yview(),
+                    )
+                ),
+            )
+            check(
+                f"ui flota local {geo}: boton Guardar fijo visible abajo",
+                btn.winfo_ismapped() == 1
+                and btn_top >= root_top
+                and btn_bottom <= root_bottom + 2,
+                str((root_top, root_bottom, btn_top, btn_bottom)),
+            )
+    finally:
+        try:
+            if root is not None:
+                if "app" in locals():
+                    app._cerrar()
+                else:
+                    root.destroy()
+        except Exception:
+            pass
+        for clave, valor in env_previo.items():
+            if valor is None:
+                os.environ.pop(clave, None)
+            else:
+                os.environ[clave] = valor
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _probar_entrypoint(check) -> None:
     from mwx_coordinador import main as coord_main
 
@@ -1288,8 +1668,8 @@ def _probar_entrypoint(check) -> None:
     }
     try:
         check(
-            "entrypoint: version 1.0.1",
-            coord_main._version() == "1.0.1",
+            "entrypoint: version 1.0.2",
+            coord_main._version() == "1.0.2",
             coord_main._version(),
         )
         salida = tmp / "selftest.json"
@@ -1344,6 +1724,7 @@ def run(check) -> None:
     _probar_cliente(check)
     _probar_ui(check)
     _probar_ui_campana_multi(check)
+    _probar_ui_campana_copias_y_flota(check)
     _probar_entrypoint(check)
 
 

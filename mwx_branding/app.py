@@ -94,6 +94,28 @@ ALTO = 900
 MIN_ANCHO = 1080
 MIN_ALTO = 700
 
+
+def _geometria_ventana(ancho_pantalla, alto_pantalla) -> tuple:
+    """Calcula (ancho, alto, x, y, min_ancho, min_alto) sin exceder la pantalla.
+
+    En pantallas chicas el minimo y la geometria se acotan al escritorio
+    disponible para que la ventana nunca quede mas grande que la pantalla.
+    """
+    try:
+        sw = max(1, int(ancho_pantalla))
+        sh = max(1, int(alto_pantalla))
+    except (TypeError, ValueError):
+        sw, sh = ANCHO + 40, ALTO + 80
+    min_ancho = min(MIN_ANCHO, sw)
+    min_alto = min(MIN_ALTO, sh)
+    ancho = min(ANCHO, max(1, sw - 40))
+    alto = min(ALTO, max(1, sh - 80))
+    ancho = min(sw, max(min_ancho, ancho))
+    alto = min(sh, max(min_alto, alto))
+    x = max(0, (sw - ancho) // 2)
+    y = max(0, (sh - alto) // 2)
+    return int(ancho), int(alto), int(x), int(y), int(min_ancho), int(min_alto)
+
 _CLAVES_PUBLICAS_PLAN = (
     "nombre",
     "handle",
@@ -247,6 +269,90 @@ def _acepta_kwarg(funcion, nombre: str) -> bool:
     )
 
 
+SIMBOLO_ESTADO = {
+    "activa": "●",
+    "inactiva": "○",
+    "suspendida": "✕",
+    "pausada": "⏸",
+    "verificacion": "⚠",
+    "sin_sesion": "·",
+}
+PASOS_BRANDING = (
+    (1, "Cuentas"),
+    (2, "Identidad"),
+    (3, "Fotos"),
+    (4, "Revisar y ejecutar"),
+)
+
+
+def _crear_tooltip(widget, texto: str, demora_ms: int = 500):
+    """Tooltip discreto tras 500 ms de hover o al recibir foco."""
+    estado = {"id": None, "ventana": None}
+
+    def _ocultar(_evento=None):
+        if estado["id"] is not None:
+            try:
+                widget.after_cancel(estado["id"])
+            except tk.TclError:
+                pass
+            estado["id"] = None
+        ventana = estado["ventana"]
+        estado["ventana"] = None
+        if ventana is not None:
+            try:
+                ventana.destroy()
+            except tk.TclError:
+                pass
+
+    def _mostrar():
+        estado["id"] = None
+        if estado["ventana"] is not None:
+            return
+        try:
+            x = widget.winfo_rootx() + 8
+            y = widget.winfo_rooty() + widget.winfo_height() + 6
+            ventana = tk.Toplevel(widget)
+            ventana.wm_overrideredirect(True)
+            ventana.wm_geometry(f"+{x}+{y}")
+            tk.Label(
+                ventana,
+                text=texto,
+                bg=theme.SUPERFICIE_ALT,
+                fg=theme.TEXTO,
+                font=(theme.FAMILIA_PREFERIDA, 9),
+                padx=8,
+                pady=4,
+                highlightthickness=1,
+                highlightbackground=theme.BORDE,
+                justify="left",
+            ).pack()
+            estado["ventana"] = ventana
+        except tk.TclError:
+            estado["ventana"] = None
+
+    def _programar(_evento=None):
+        if estado["id"] is not None:
+            try:
+                widget.after_cancel(estado["id"])
+            except tk.TclError:
+                pass
+        try:
+            estado["id"] = widget.after(demora_ms, _mostrar)
+        except tk.TclError:
+            estado["id"] = None
+
+    try:
+        widget.bind("<Enter>", _programar, add="+")
+        widget.bind("<Leave>", _ocultar, add="+")
+        widget.bind("<FocusIn>", _programar, add="+")
+        widget.bind("<FocusOut>", _ocultar, add="+")
+        widget.bind("<ButtonPress>", _ocultar, add="+")
+        widget.bind("<Destroy>", _ocultar, add="+")
+    except tk.TclError:
+        pass
+    return _ocultar
+
+
 def ejecutar_app() -> None:
     """Abre la ventana principal (bloquea hasta cerrar)."""
     raiz = tk.Tk()
@@ -320,6 +426,29 @@ class BrandingApp:
         self._btn_manual = None
         self._btn_recargar = None
 
+        self._after_busqueda = None
+        self._after_banner = None
+        self._banner_token = 0
+        self._atajos: list = []
+        self._hover_iid = ""
+        self._log_visible = False
+        self._btn_log = None
+        self._lbl_ultimo_evento = None
+        self._lbl_validaciones = None
+        self._lbl_borrador = None
+        self._lbl_nombre_count = None
+        self._lbl_handle_validacion = None
+        self._pasos_botones: dict = {}
+        self._paso_actual = None
+        self._menu_fotos = None
+        self._btn_fotos = None
+        self._entrada_busqueda = None
+        self._entrada_nombre = None
+        self._ancho_tabla = 0
+        self._display_reducido = None
+        self._rueda_bindings: list = []
+        self._lienzo_detalle = None
+
         self._after_cola = None
         self._cola: queue.Queue = queue.Queue()
 
@@ -344,19 +473,14 @@ class BrandingApp:
             self.root.configure(bg=theme.FONDO)
         except tk.TclError:
             pass
-        self.root.minsize(MIN_ANCHO, MIN_ALTO)
         self.root.update_idletasks()
-        ancho = ANCHO
-        alto = ALTO
         try:
-            ancho = min(ANCHO, self.root.winfo_screenwidth() - 40)
-            alto = min(ALTO, self.root.winfo_screenheight() - 80)
+            sw = int(self.root.winfo_screenwidth())
+            sh = int(self.root.winfo_screenheight())
         except tk.TclError:
-            pass
-        ancho = max(ancho, MIN_ANCHO)
-        alto = max(alto, MIN_ALTO)
-        x = max(0, (self.root.winfo_screenwidth() - ancho) // 2)
-        y = max(0, (self.root.winfo_screenheight() - alto) // 2)
+            sw, sh = ANCHO + 40, ALTO + 80
+        ancho, alto, x, y, min_ancho, min_alto = _geometria_ventana(sw, sh)
+        self.root.minsize(min_ancho, min_alto)
         self.root.geometry(f"{ancho}x{alto}+{x}+{y}")
         self._barra_titulo_oscura()
 
@@ -394,6 +518,11 @@ class BrandingApp:
             ejecutable = Path(sys.executable).resolve()
             carpetas.append(ejecutable.parent / "assets")
             carpetas.append(ejecutable.parent / "_internal" / "assets")
+            if sys.platform == "darwin":
+                carpetas.append(
+                    ejecutable.parent.parent / "Resources" / "assets"
+                )
+                carpetas.append(ejecutable.parent.parent.parent / "assets")
         except Exception:
             pass
         vistas = set()
@@ -482,8 +611,54 @@ class BrandingApp:
     # ------------------------------------------------------------------
     # Login / sesion
     # ------------------------------------------------------------------
+    def _cancelar_timers(self) -> None:
+        for nombre in ("_after_busqueda", "_after_banner"):
+            ident = getattr(self, nombre, None)
+            if ident is not None:
+                try:
+                    self.root.after_cancel(ident)
+                except tk.TclError:
+                    pass
+                setattr(self, nombre, None)
+
+    def _registrar_atajo(self, secuencia: str, funcion) -> None:
+        try:
+            ident = self.root.bind(secuencia, funcion, add="+")
+        except tk.TclError:
+            ident = None
+        if ident:
+            self._atajos.append((secuencia, ident))
+
+    def _quitar_atajos(self) -> None:
+        for secuencia, ident in list(getattr(self, "_atajos", []) or []):
+            try:
+                self.root.unbind(secuencia, ident)
+            except tk.TclError:
+                pass
+        self._atajos = []
+
+    def _limpiar_rueda_detalle(self) -> None:
+        """Quita los bindings de rueda del panel de detalle (sin tocar otros)."""
+        for elemento in list(getattr(self, "_rueda_bindings", []) or []):
+            try:
+                widget, secuencia, ident = elemento
+            except (TypeError, ValueError):
+                continue
+            try:
+                widget.unbind(secuencia, ident)
+            except (tk.TclError, TypeError):
+                try:
+                    widget.unbind(secuencia)
+                except tk.TclError:
+                    pass
+        self._rueda_bindings = []
+
     def _limpiar(self) -> None:
         self._guardar_detalle_actual(avisar=False)
+        self._cancelar_timers()
+        self._quitar_atajos()
+        self._limpiar_rueda_detalle()
+        self._lienzo_detalle = None
         for hijo in list(self.contenedor.winfo_children()):
             try:
                 hijo.destroy()
@@ -498,6 +673,7 @@ class BrandingApp:
         self._lbl_ayuda_seleccion = None
         self._barra = None
         self._txt_log = None
+        self._txt_log_visible = False
         self._var_sin_proxy = None
         self._lbl_conexion = None
         self._btn_generar = None
@@ -509,6 +685,23 @@ class BrandingApp:
         self._marco_avanzado = None
         self._marco_acciones = None
         self._preview_refs = {}
+        self._hover_iid = ""
+        self._log_visible = False
+        self._btn_log = None
+        self._lbl_ultimo_evento = None
+        self._lbl_validaciones = None
+        self._lbl_borrador = None
+        self._lbl_nombre_count = None
+        self._lbl_handle_validacion = None
+        self._pasos_botones = {}
+        self._paso_actual = None
+        self._menu_fotos = None
+        self._btn_fotos = None
+        self._entrada_busqueda = None
+        self._entrada_nombre = None
+        self._ancho_tabla = 0
+        self._display_reducido = None
+        self._iid_usuario = {}
 
     def _url_actual(self) -> str:
         return config.normalizar_url_api(self.api_url) or URL_API_DEFECTO
@@ -1175,7 +1368,7 @@ class BrandingApp:
         self._pantalla = "principal"
 
         cabecera = tk.Frame(self.contenedor, bg=theme.FONDO)
-        cabecera.pack(fill="x", padx=20, pady=(16, 2))
+        cabecera.pack(fill="x", padx=20, pady=(14, 2))
 
         marca = tk.Frame(cabecera, bg=theme.FONDO)
         marca.pack(side="left")
@@ -1198,11 +1391,19 @@ class BrandingApp:
         sesion.pack(side="right")
         tk.Label(
             sesion,
-            text=f"{self.nombre or self.usuario}",
+            text=f"@{self.usuario}" if self.usuario else (self.nombre or ""),
             bg=theme.FONDO,
-            fg=theme.TEXTO_SEC,
-            font=(self.familia, 10),
-        ).pack(side="left", padx=(0, 10))
+            fg=theme.TEXTO,
+            font=(self.familia, 10, "bold"),
+        ).pack(side="left", padx=(0, 6))
+        if self.nombre and self.usuario and self.nombre != self.usuario:
+            tk.Label(
+                sesion,
+                text=self.nombre,
+                bg=theme.FONDO,
+                fg=theme.TEXTO_SEC,
+                font=(self.familia, 9),
+            ).pack(side="left", padx=(0, 10))
         theme.boton_secundario(
             sesion,
             "Cerrar sesión",
@@ -1210,18 +1411,36 @@ class BrandingApp:
             familia=self.familia,
             tamano=10,
             padx=12,
-            pady=8,
+            pady=7,
         ).pack(side="left")
 
+        # Franja de pasos contextuales: orienta el foco sin convertirse en
+        # un asistente obligatorio (todo sigue visible en una sola pantalla).
         pasos = tk.Frame(self.contenedor, bg=theme.FONDO)
-        pasos.pack(fill="x", padx=20, pady=(8, 2))
-        tk.Label(
-            pasos,
-            text="1 Selecciona · 2 Genera · 3 Fotos · 4 Ejecuta",
-            bg=theme.FONDO,
-            fg=theme.TEXTO_SEC,
-            font=(self.familia, 9),
-        ).pack(side="left")
+        pasos.pack(fill="x", padx=20, pady=(8, 4))
+        self._pasos_botones = {}
+        for numero, titulo in PASOS_BRANDING:
+            boton_paso = tk.Button(
+                pasos,
+                text=f"{numero}  {titulo}",
+                command=lambda n=numero: self._ir_a_paso(n),
+                bg=theme.SUPERFICIE,
+                fg=theme.TEXTO_SEC,
+                activebackground=theme.SUPERFICIE_ALT,
+                activeforeground=theme.TEXTO,
+                relief="flat",
+                bd=0,
+                highlightthickness=1,
+                highlightbackground=theme.BORDE,
+                highlightcolor=theme.FOCO,
+                takefocus=True,
+                cursor="hand2",
+                font=(self.familia, 10),
+                padx=12,
+                pady=6,
+            )
+            boton_paso.pack(side="left", padx=(0, 6))
+            self._pasos_botones[numero] = boton_paso
 
         self._lbl_estado = tk.Label(
             self.contenedor,
@@ -1230,13 +1449,13 @@ class BrandingApp:
             fg=theme.TEXTO_SEC,
             font=(self.familia, 9),
             anchor="w",
-            wraplength=1000,
+            wraplength=1100,
             justify="left",
         )
         self._lbl_estado.pack(fill="x", padx=20, pady=(2, 6))
 
-        filtros_card = theme.tarjeta(self.contenedor, padx=16, pady=12)
-        filtros_card.pack(fill="x", padx=20, pady=(0, 10))
+        filtros_card = theme.tarjeta(self.contenedor, padx=16, pady=10)
+        filtros_card.pack(fill="x", padx=20, pady=(0, 8))
 
         fila_filtros = tk.Frame(filtros_card, bg=theme.SUPERFICIE)
         fila_filtros.pack(fill="x")
@@ -1253,9 +1472,11 @@ class BrandingApp:
             ancho=24,
         )
         entrada_busqueda.pack(ipady=1)
+        self._entrada_busqueda = entrada_busqueda
         self._var_filtro_texto.trace_add(
-            "write", lambda *_a: self._refrescar_tabla()
+            "write", lambda *_a: self._programar_filtro_busqueda()
         )
+        _crear_tooltip(entrada_busqueda, "Busca por @, nombre o sección (Ctrl+F)")
 
         grupo_seccion = tk.Frame(fila_filtros, bg=theme.SUPERFICIE)
         grupo_seccion.pack(side="left", padx=(0, 14))
@@ -1306,6 +1527,10 @@ class BrandingApp:
             highlightcolor=theme.FOCO,
             font=(self.familia, 9),
         ).pack(side="left", padx=(4, 0), pady=(14, 0))
+
+        self._crear_boton_secundario(
+            fila_filtros, "Limpiar filtros", self._limpiar_filtros
+        ).pack(side="right", pady=(14, 0))
 
         fila_conexion = tk.Frame(filtros_card, bg=theme.SUPERFICIE)
         fila_conexion.pack(fill="x", pady=(8, 0))
@@ -1391,8 +1616,10 @@ class BrandingApp:
         )
         menu_mas.add_separator()
         menu_mas.add_command(
-            label="Eliminar suspendidas", command=self._eliminar_suspendidas
+            label="Eliminar suspendidas (irreversible)",
+            command=self._eliminar_suspendidas,
         )
+        self._menu_mas = menu_mas
         boton_mas = tk.Menubutton(
             botones_seleccion,
             text="Más",
@@ -1414,6 +1641,7 @@ class BrandingApp:
             pady=8,
         )
         boton_mas.pack(side="left")
+        _crear_tooltip(boton_mas, "Más acciones de selección y limpieza")
 
         # El pie se reserva ANTES del panel central: así el progreso y las
         # acciones siempre quedan visibles y el árbol se adapta al alto real.
@@ -1442,19 +1670,21 @@ class BrandingApp:
         acciones.pack(fill="x", padx=20, pady=(8, 8))
         self._marco_acciones = acciones
 
-        self._btn_generar = theme.boton(
+        self._btn_generar = theme.boton_secundario(
             acciones,
             "Generar propuestas",
             self._generar_propuestas,
-            color=theme.SECUNDARIO,
-            color_hover=theme.SECUNDARIO_HOVER,
-            color_texto=theme.FONDO,
             familia=self.familia,
             tamano=10,
-            padx=16,
+            padx=14,
             pady=9,
         )
         self._btn_generar.pack(side="left", padx=(0, 8))
+        _crear_tooltip(
+            self._btn_generar,
+            "Genera nombre, @, bio y ubicación para las cuentas marcadas. "
+            "Reemplaza las propuestas actuales.",
+        )
 
         menu_fotos = tk.Menu(
             self.root,
@@ -1475,6 +1705,7 @@ class BrandingApp:
         menu_fotos.add_command(
             label="Elegir una por una", command=self._elegir_fotos_una_por_una
         )
+        self._menu_fotos = menu_fotos
         boton_fotos = tk.Menubutton(
             acciones,
             text="Fotos",
@@ -1496,8 +1727,13 @@ class BrandingApp:
             pady=8,
         )
         boton_fotos.pack(side="left", padx=(0, 8))
+        self._btn_fotos = boton_fotos
+        _crear_tooltip(
+            boton_fotos,
+            "Asigna fotos de perfil: carpeta completa, por sección o una por una",
+        )
 
-        self._btn_ejecutar = theme.boton_exito(
+        self._btn_ejecutar = theme.boton_primario(
             acciones,
             "Ejecutar branding",
             self._ejecutar_branding,
@@ -1507,6 +1743,10 @@ class BrandingApp:
             pady=9,
         )
         self._btn_ejecutar.pack(side="left", padx=(0, 8))
+        _crear_tooltip(
+            self._btn_ejecutar,
+            "Abre Chrome y aplica la identidad y foto a las cuentas marcadas",
+        )
 
         self._btn_detener = theme.boton_peligro(
             acciones,
@@ -1526,19 +1766,23 @@ class BrandingApp:
             color_texto=theme.TINTA_PELIGRO,
         )
 
-        self._btn_manual = self._crear_boton_secundario(
-            acciones,
-            "Brandeo manual",
-            self._abrir_brandeo_manual,
-        )
-        self._btn_manual.pack(side="left")
-
         self._btn_avanzado = self._crear_boton_secundario(
             acciones,
             "Opciones avanzadas",
             self._alternar_avanzado,
         )
         self._btn_avanzado.pack(side="right")
+
+        self._btn_manual = self._crear_boton_secundario(
+            acciones,
+            "Brandeo manual",
+            self._abrir_brandeo_manual,
+        )
+        self._btn_manual.pack(side="right", padx=(0, 8))
+        _crear_tooltip(
+            self._btn_manual,
+            "Abre Chrome 5 minutos para editar una cuenta a mano",
+        )
 
         self._marco_avanzado = tk.Frame(pie, bg=theme.FONDO)
         self._construir_opciones(self._marco_avanzado)
@@ -1547,9 +1791,133 @@ class BrandingApp:
         inferior.pack(fill="x", padx=20, pady=(0, 10))
         self._construir_progreso(inferior)
 
+        self._registrar_atajo("<Control-f>", self._atajo_buscar)
+        self._registrar_atajo("<Control-F>", self._atajo_buscar)
+        self._registrar_atajo("<Command-f>", self._atajo_buscar)
+
         self._refrescar_tabla()
         if self._detalle_usuario:
             self._cargar_detalle(self._detalle_usuario)
+        self._actualizar_pasos()
+
+    # ------------------------------------------------------------------
+    # Pasos contextuales / atajos / filtros
+    # ------------------------------------------------------------------
+    def _atajo_buscar(self, _evento=None):
+        entrada = getattr(self, "_entrada_busqueda", None)
+        if entrada is not None:
+            try:
+                entrada.focus_set()
+                entrada.select_range(0, "end")
+            except tk.TclError:
+                pass
+        return "break"
+
+    def _programar_filtro_busqueda(self, *_args) -> None:
+        """Debounce de 180 ms para no refrescar la tabla en cada tecla."""
+        if self._after_busqueda is not None:
+            try:
+                self.root.after_cancel(self._after_busqueda)
+            except tk.TclError:
+                pass
+            self._after_busqueda = None
+        try:
+            self._after_busqueda = self.root.after(
+                180, self._ejecutar_busqueda_diferida
+            )
+        except tk.TclError:
+            self._after_busqueda = None
+
+    def _ejecutar_busqueda_diferida(self) -> None:
+        self._after_busqueda = None
+        self._refrescar_tabla()
+
+    def _limpiar_filtros(self) -> None:
+        try:
+            self._var_filtro_texto.set("")
+            self._var_filtro_seccion.set(FILTRO_TODAS)
+            self._var_filtro_estado.set("Todas")
+            self._var_incluir_inactivas.set(True)
+        except (AttributeError, tk.TclError):
+            pass
+        self._refrescar_tabla()
+
+    def _ir_a_paso(self, numero: int) -> None:
+        """Lleva el foco a la zona existente que corresponde al paso."""
+        if numero == 1:
+            entrada = getattr(self, "_entrada_busqueda", None)
+            if entrada is not None:
+                entrada.focus_set()
+            return
+        if numero == 2:
+            if not self._detalle_usuario and self._filtrados:
+                self._cambiar_detalle(self._filtrados[0]["usuario"])
+            entrada = getattr(self, "_entrada_nombre", None)
+            if entrada is not None:
+                entrada.focus_set()
+                entrada.select_range(0, "end")
+            return
+        if numero == 3:
+            boton = getattr(self, "_btn_fotos", None)
+            menu = getattr(self, "_menu_fotos", None)
+            if boton is not None:
+                boton.focus_set()
+            if menu is not None and boton is not None:
+                try:
+                    menu.post(
+                        boton.winfo_rootx(),
+                        boton.winfo_rooty() + boton.winfo_height(),
+                    )
+                except tk.TclError:
+                    pass
+            return
+        boton = getattr(self, "_btn_ejecutar", None)
+        if boton is not None:
+            try:
+                boton.focus_set()
+            except tk.TclError:
+                pass
+
+    def _calcular_paso_actual(self) -> int:
+        if not self.cuentas:
+            return 1
+        if not self.plan:
+            return 2
+        if not any(self.fotos.get(fila["usuario"]) for fila in self.cuentas):
+            return 3
+        return 4
+
+    def _actualizar_pasos(self) -> None:
+        botones = getattr(self, "_pasos_botones", None) or {}
+        if not botones:
+            return
+        paso = self._calcular_paso_actual()
+        self._paso_actual = paso
+        for numero, boton in botones.items():
+            try:
+                if numero == paso:
+                    boton.configure(
+                        bg=theme.SUPERFICIE_ALT,
+                        fg=theme.ACENTO,
+                        highlightbackground=theme.ACENTO,
+                        font=(self.familia, 10, "bold"),
+                    )
+                elif numero < paso:
+                    boton.configure(
+                        bg=theme.SUPERFICIE,
+                        fg=theme.TEXTO,
+                        highlightbackground=theme.BORDE,
+                        font=(self.familia, 10),
+                    )
+                else:
+                    boton.configure(
+                        bg=theme.SUPERFICIE,
+                        fg=theme.TEXTO_SEC,
+                        highlightbackground=theme.BORDE,
+                        font=(self.familia, 10),
+                    )
+            except tk.TclError:
+                pass
 
     def _alternar_avanzado(self) -> None:
         marco = getattr(self, "_marco_avanzado", None)
@@ -1658,6 +2026,14 @@ class BrandingApp:
                 stretch=columna in ("nombre", "usuario", "handle"),
             )
 
+        # Diferenciación visual de filas: en edición, hover y marcadas.
+        try:
+            self._arbol.tag_configure("marcada", background="#12262B")
+            self._arbol.tag_configure("editando", background="#173A3A")
+            self._arbol.tag_configure("hover", background=theme.SUPERFICIE_ALT)
+        except tk.TclError:
+            pass
+
         barra = ttk.Scrollbar(
             contenedor, orient="vertical", command=self._arbol.yview
         )
@@ -1668,6 +2044,10 @@ class BrandingApp:
         self._arbol.bind("<<TreeviewSelect>>", self._al_seleccionar_fila)
         self._arbol.bind("<Button-1>", self._clic_tabla)
         self._arbol.bind("<space>", self._toggle_fila_actual)
+        self._arbol.bind("<Motion>", self._al_mover_tabla)
+        self._arbol.bind("<Leave>", self._al_salir_tabla)
+        self._arbol.bind("<Configure>", self._al_redimensionar_tabla)
+        self._arbol.bind("<Double-1>", self._al_doble_clic_tabla)
 
     def _opciones_filtro_seccion(self) -> tuple:
         """Valores del combo Sección y mapa etiqueta -> código canonico."""
@@ -1743,30 +2123,75 @@ class BrandingApp:
 
         self._filtrados = filtrados
         self._actualizar_resumen_seleccion()
-        self._iid_usuario = {}
+
+        arbol = self._arbol
         try:
-            self._arbol.delete(*self._arbol.get_children())
+            y_inicio, y_fin = arbol.yview()
+            y_actual = float(y_inicio) if y_fin > y_inicio else 0.0
+        except (tk.TclError, TypeError, ValueError):
+            y_actual = 0.0
+
+        deseados = []
+        iid_por_usuario = {}
+        for indice, fila in enumerate(filtrados):
+            usuario = fila["usuario"]
+            iid = f"u_{usuario}"
+            if iid in iid_por_usuario.values():
+                iid = f"u_{usuario}_{indice}"
+            iid_por_usuario[usuario] = iid
+            deseados.append((indice, iid, usuario, fila))
+
+        # Reconciliación en sitio: conserva selección, foco y scroll.
+        deseados_iids = {item[1] for item in deseados}
+        try:
+            sobrantes = [
+                iid for iid in arbol.get_children() if iid not in deseados_iids
+            ]
+            if sobrantes:
+                arbol.delete(*sobrantes)
         except tk.TclError:
             return
 
-        for indice, fila in enumerate(filtrados):
-            iid = f"fila_{indice}"
-            self._iid_usuario[iid] = fila["usuario"]
+        for indice, iid, usuario, fila in deseados:
+            valores = self._valores_fila(fila)
+            tags = self._tags_fila(usuario, iid)
             try:
-                self._arbol.insert("", "end", iid=iid, values=self._valores_fila(fila))
+                if arbol.exists(iid):
+                    arbol.item(iid, values=valores, tags=tags)
+                    arbol.move(iid, "", indice)
+                else:
+                    arbol.insert(
+                        "", indice, iid=iid, values=valores, tags=tags
+                    )
             except tk.TclError:
                 continue
 
+        self._iid_usuario = {
+            iid: usuario for _indice, iid, usuario, _fila in deseados
+        }
+        self._hover_iid = ""
         actual = self._detalle_usuario
-        if actual:
-            for iid, usuario in self._iid_usuario.items():
-                if usuario == actual:
-                    try:
-                        self._arbol.selection_set(iid)
-                        self._arbol.see(iid)
-                    except tk.TclError:
-                        pass
-                    break
+        iid_actual = iid_por_usuario.get(actual)
+        try:
+            seleccion = arbol.selection()
+            if iid_actual:
+                if not seleccion or seleccion[0] != iid_actual:
+                    arbol.selection_set(iid_actual)
+            elif seleccion:
+                arbol.selection_remove(*seleccion)
+        except tk.TclError:
+            pass
+        if y_actual > 0.0:
+            try:
+                arbol.yview_moveto(y_actual)
+            except tk.TclError:
+                pass
+        elif iid_actual:
+            try:
+                arbol.see(iid_actual)
+            except tk.TclError:
+                pass
+        self._actualizar_pasos()
 
     def _valores_fila(self, fila: dict) -> tuple:
         usuario = fila["usuario"]
@@ -1774,7 +2199,12 @@ class BrandingApp:
         nombre = _texto(entrada.get("nombre"))
         handle = _texto(entrada.get("handle"))
         foto = "✓" if self.fotos.get(usuario) else "—"
-        estado = ESTADOS.get(self._estado_cuenta(fila), "")
+        estado_clave = self._estado_cuenta(fila)
+        estado_texto = ESTADOS.get(estado_clave, "")
+        simbolo = SIMBOLO_ESTADO.get(estado_clave, "")
+        estado = (
+            f"{simbolo} {estado_texto}".strip() if estado_texto else ""
+        )
         registro = _registro_identidad(entrada.get("registro"))
         identidad = IDENTIDADES_REGISTRO.get(registro, "") or "—"
         return (
@@ -1788,6 +2218,113 @@ class BrandingApp:
             estado,
         )
 
+    def _tags_fila(self, usuario: str, iid: str = "") -> tuple:
+        tags = []
+        if usuario and usuario == self._detalle_usuario:
+            tags.append("editando")
+        if iid and iid == self._hover_iid:
+            tags.append("hover")
+        if usuario and usuario in self.seleccionados:
+            tags.append("marcada")
+        return tuple(tags)
+
+    def _actualizar_tags_tabla(self) -> None:
+        if self._arbol is None:
+            return
+        for iid, usuario in list(self._iid_usuario.items()):
+            try:
+                if self._arbol.exists(iid):
+                    self._arbol.item(
+                        iid, tags=self._tags_fila(usuario, iid)
+                    )
+            except tk.TclError:
+                continue
+
+    def _al_mover_tabla(self, evento) -> None:
+        if self._arbol is None:
+            return
+        try:
+            iid = self._arbol.identify_row(evento.y) or ""
+        except tk.TclError:
+            return
+        if iid == self._hover_iid:
+            return
+        anterior = self._hover_iid
+        self._hover_iid = iid
+        for objetivo in (anterior, iid):
+            if not objetivo:
+                continue
+            try:
+                if self._arbol.exists(objetivo):
+                    usuario = self._iid_usuario.get(objetivo, "")
+                    self._arbol.item(
+                        objetivo, tags=self._tags_fila(usuario, objetivo)
+                    )
+            except tk.TclError:
+                pass
+
+    def _al_salir_tabla(self, _evento=None) -> None:
+        anterior = self._hover_iid
+        self._hover_iid = ""
+        if anterior and self._arbol is not None:
+            try:
+                if self._arbol.exists(anterior):
+                    usuario = self._iid_usuario.get(anterior, "")
+                    self._arbol.item(
+                        anterior, tags=self._tags_fila(usuario, anterior)
+                    )
+            except tk.TclError:
+                pass
+
+    def _al_redimensionar_tabla(self, evento=None) -> None:
+        if self._arbol is None:
+            return
+        ancho = int(getattr(evento, "width", 0) or 0) if evento is not None else 0
+        if ancho <= 1:
+            try:
+                ancho = int(self._arbol.winfo_width())
+            except tk.TclError:
+                return
+        if ancho <= 1 or ancho == self._ancho_tabla:
+            return
+        self._ancho_tabla = ancho
+        reducido = ancho < 720
+        if reducido == self._display_reducido:
+            return
+        self._display_reducido = reducido
+        try:
+            if reducido:
+                self._arbol.configure(
+                    displaycolumns=("sel", "usuario", "seccion", "estado", "foto")
+                )
+            else:
+                self._arbol.configure(displaycolumns="#all")
+        except tk.TclError:
+            pass
+
+    def _al_doble_clic_tabla(self, evento):
+        if self._arbol is None:
+            return None
+        try:
+            iid = self._arbol.identify_row(evento.y)
+            columna = self._arbol.identify_column(evento.x)
+        except tk.TclError:
+            return None
+        if not iid:
+            return None
+        if columna == "#1":
+            return None
+        usuario = self._iid_usuario.get(iid, "")
+        if usuario:
+            self._cambiar_detalle(usuario)
+            entrada = getattr(self, "_entrada_nombre", None)
+            if entrada is not None:
+                try:
+                    entrada.focus_set()
+                except tk.TclError:
+                    pass
+        return "break"
+
     def _refrescar_fila(self, usuario: str) -> None:
         if self._arbol is None:
             return
@@ -1798,7 +2335,11 @@ class BrandingApp:
             if usuario_fila != usuario:
                 continue
             try:
-                self._arbol.item(iid, values=self._valores_fila(fila))
+                self._arbol.item(
+                    iid,
+                    values=self._valores_fila(fila),
+                    tags=self._tags_fila(usuario, iid),
+                )
             except tk.TclError:
                 pass
             return
@@ -1809,6 +2350,8 @@ class BrandingApp:
             return
         total = len(self.cuentas)
         marcados = self._usuarios_marcados()
+        visibles = {fila["usuario"] for fila in self._filtrados}
+        fuera = [usuario for usuario in marcados if usuario not in visibles]
         conteo: dict = {}
         for usuario in marcados:
             seccion = _seccion_de(self._cuenta_por_usuario(usuario)) or "SIN"
@@ -1816,6 +2359,7 @@ class BrandingApp:
         partes = [
             f"Seleccionadas: {len(marcados)} de {total}",
             f"visibles: {len(self._filtrados)}",
+            f"fuera del filtro: {len(fuera)}",
         ]
         for codigo in ORDEN_SECCIONES:
             if conteo.get(codigo):
@@ -1915,15 +2459,26 @@ class BrandingApp:
 
         encabezado = tk.Frame(tarjeta, bg=theme.SUPERFICIE)
         encabezado.pack(fill="x", padx=14, pady=(10, 4))
+        fila_titulo = tk.Frame(encabezado, bg=theme.SUPERFICIE)
+        fila_titulo.pack(fill="x")
         self._lbl_detalle = tk.Label(
-            encabezado,
+            fila_titulo,
             text="Detalle de la cuenta",
             bg=theme.SUPERFICIE,
             fg=theme.TEXTO,
             font=(self.familia, 12, "bold"),
             anchor="w",
         )
-        self._lbl_detalle.pack(fill="x")
+        self._lbl_detalle.pack(side="left")
+        self._lbl_borrador = tk.Label(
+            fila_titulo,
+            text="",
+            bg=theme.SUPERFICIE,
+            fg=theme.TEXTO_SEC,
+            font=(self.familia, 8, "bold"),
+            anchor="e",
+        )
+        self._lbl_borrador.pack(side="right")
 
         lienzo = tk.Canvas(tarjeta, bg=theme.SUPERFICIE, highlightthickness=0)
         barra = ttk.Scrollbar(tarjeta, orient="vertical", command=lienzo.yview)
@@ -1932,6 +2487,8 @@ class BrandingApp:
         lienzo.pack(
             side="left", fill="both", expand=True, padx=(14, 6), pady=(0, 10)
         )
+        self._limpiar_rueda_detalle()
+        self._lienzo_detalle = lienzo
 
         marco = tk.Frame(lienzo, bg=theme.SUPERFICIE)
         ventana = lienzo.create_window((0, 0), window=marco, anchor="nw")
@@ -1943,17 +2500,6 @@ class BrandingApp:
             "<Configure>",
             lambda evento: lienzo.itemconfigure(ventana, width=evento.width),
         )
-
-        def _rueda(evento):
-            try:
-                lienzo.yview_scroll(
-                    int(-1 * (evento.delta / 120)), "units"
-                )
-            except tk.TclError:
-                pass
-
-        lienzo.bind("<Enter>", lambda _e: lienzo.bind_all("<MouseWheel>", _rueda))
-        lienzo.bind("<Leave>", lambda _e: lienzo.unbind_all("<MouseWheel>"))
 
         interior = tk.Frame(marco, bg=theme.SUPERFICIE)
         interior.pack(fill="both", expand=True, padx=4, pady=4)
@@ -1992,13 +2538,31 @@ class BrandingApp:
         )
         self._lbl_detalle_seccion.pack(fill="x", pady=(0, 8))
 
-        _fila_etiqueta("Nombre (máx. 50)")
+        fila_nombre = _fila_etiqueta("Nombre (máx. 50)")
+        self._lbl_nombre_count = tk.Label(
+            fila_nombre,
+            text="0/50",
+            bg=theme.SUPERFICIE,
+            fg=theme.TEXTO_SEC,
+            font=(self.familia, 9),
+        )
+        self._lbl_nombre_count.pack(side="right")
         self._var_nombre = tk.StringVar()
-        _entrada(self._var_nombre)
+        self._entrada_nombre = _entrada(self._var_nombre)
+        _crear_tooltip(self._entrada_nombre, "Nombre visible propuesto (máx. 50)")
 
         _fila_etiqueta("@ (handle, 4-15 letras/números/_)")
         self._var_handle = tk.StringVar()
-        _entrada(self._var_handle)
+        self._entrada_handle = _entrada(self._var_handle)
+        self._lbl_handle_validacion = tk.Label(
+            marco,
+            text="",
+            bg=theme.SUPERFICIE,
+            fg=theme.TEXTO_SEC,
+            font=(self.familia, 8),
+            anchor="w",
+        )
+        self._lbl_handle_validacion.pack(fill="x", pady=(0, 6))
 
         contador = _fila_etiqueta("Bio (máx. 160)")
         self._lbl_bio_count = tk.Label(
@@ -2029,6 +2593,18 @@ class BrandingApp:
         _fila_etiqueta("Ubicación (máx. 30)")
         self._var_ubicacion = tk.StringVar(value="México")
         _entrada(self._var_ubicacion)
+
+        self._lbl_validaciones = tk.Label(
+            marco,
+            text="",
+            bg=theme.SUPERFICIE,
+            fg=theme.TEXTO_SEC,
+            font=(self.familia, 8),
+            anchor="w",
+            justify="left",
+            wraplength=340,
+        )
+        self._lbl_validaciones.pack(fill="x", pady=(0, 4))
 
         theme.separador(marco).pack(fill="x", pady=(8, 10))
         theme.etiqueta_seccion(marco, "Fotos").pack(fill="x", pady=(0, 6))
@@ -2110,6 +2686,58 @@ class BrandingApp:
             wraplength=340,
         )
         self._lbl_detalle_estado.pack(fill="x")
+        self._enlazar_rueda_detalle(lienzo, marco)
+
+    def _enlazar_rueda_detalle(self, lienzo: tk.Canvas, marco: tk.Frame) -> None:
+        """Rueda del raton solo sobre el panel de detalle (sin bind_all)."""
+
+        def _rueda(evento):
+            try:
+                delta = int(getattr(evento, "delta", 0) or 0)
+            except (TypeError, ValueError):
+                delta = 0
+            if sys.platform == "darwin":
+                pasos = -delta
+            elif delta == 0:
+                pasos = 0
+            else:
+                pasos = (
+                    -int(delta / 120)
+                    if abs(delta) >= 120
+                    else (-1 if delta > 0 else 1)
+                )
+            if pasos:
+                try:
+                    primero, ultimo = lienzo.yview()
+                    if not (primero <= 0.0 and ultimo >= 1.0):
+                        lienzo.yview_scroll(pasos, "units")
+                except tk.TclError:
+                    pass
+            return "break"
+
+        vistos: set = set()
+
+        def _enlazar(widget):
+            if widget in vistos:
+                return
+            vistos.add(widget)
+            if isinstance(widget, (tk.Text, tk.Listbox)):
+                return
+            try:
+                ident = widget.bind("<MouseWheel>", _rueda, add="+")
+            except tk.TclError:
+                ident = None
+            if ident:
+                self._rueda_bindings.append((widget, "<MouseWheel>", ident))
+            try:
+                hijos = widget.winfo_children()
+            except tk.TclError:
+                hijos = []
+            for hijo in hijos:
+                _enlazar(hijo)
+
+        _enlazar(lienzo)
+        _enlazar(marco)
 
     def _cambiar_detalle(self, usuario: str) -> None:
         if usuario == self._detalle_usuario:
@@ -2157,14 +2785,18 @@ class BrandingApp:
                 self._lbl_preview_portada, self._var_portada.get(), (320, 96)
             )
             if cuenta:
-                estado = ESTADOS.get(self._estado_cuenta(cuenta), "—")
+                estado_clave = self._estado_cuenta(cuenta)
+                estado = ESTADOS.get(estado_clave, "—")
+                simbolo = SIMBOLO_ESTADO.get(estado_clave, "")
                 sesion = (
                     "con sesión"
                     if self._tiene_sesion(cuenta)
                     else "sin sesión"
                 )
                 foto = "con foto" if self.fotos.get(usuario) else "sin foto"
-                texto_estado = f"Estado: {estado} · {sesion} · {foto}"
+                texto_estado = (
+                    f"Estado: {simbolo} {estado} · {sesion} · {foto}"
+                )
             else:
                 texto_estado = "Cuenta no encontrada."
             lbl_estado = getattr(self, "_lbl_detalle_estado", None)
@@ -2173,12 +2805,93 @@ class BrandingApp:
         finally:
             self._cargando_detalle = False
         self._detalle_sucio = False
+        self._actualizar_borrador()
+        self._actualizar_validaciones_detalle()
+        self._actualizar_tags_tabla()
+        self._actualizar_pasos()
+
+    def _actualizar_borrador(self) -> None:
+        etiqueta = getattr(self, "_lbl_borrador", None)
+        if etiqueta is None:
+            return
+        try:
+            if self._detalle_sucio:
+                etiqueta.configure(text="● Borrador sin guardar", fg=theme.AVISO)
+            elif self._detalle_usuario:
+                etiqueta.configure(text="Guardado", fg=theme.TEXTO_SEC)
+            else:
+                etiqueta.configure(text="", fg=theme.TEXTO_SEC)
+        except tk.TclError:
+            pass
+
+    def _actualizar_validaciones_detalle(self) -> None:
+        nombre_lbl = getattr(self, "_lbl_nombre_count", None)
+        handle_lbl = getattr(self, "_lbl_handle_validacion", None)
+        valid_lbl = getattr(self, "_lbl_validaciones", None)
+        if self._var_nombre is None or self._txt_bio is None:
+            return
+        try:
+            nombre = self._var_nombre.get().strip()
+            handle = self._var_handle.get().strip().lstrip("@")
+            bio = self._txt_bio.get("1.0", "end-1c").strip()
+            ubicacion = self._var_ubicacion.get().strip()
+        except (AttributeError, tk.TclError):
+            return
+        if nombre_lbl is not None:
+            try:
+                nombre_lbl.configure(
+                    text=f"{len(nombre)}/50",
+                    fg=theme.PELIGRO if len(nombre) > 50 else theme.TEXTO_SEC,
+                )
+            except tk.TclError:
+                pass
+        handle_ok = bool(re.match(r"^[A-Za-z0-9_]{4,15}$", handle))
+        if handle_lbl is not None:
+            if handle_ok:
+                texto_h, color_h = "✓ @ válido", theme.EXITO
+            elif not handle:
+                texto_h, color_h = "Sin @ propuesto", theme.TEXTO_SEC
+            else:
+                texto_h = "✕ @ inválido: 4-15 letras, números o _"
+                color_h = theme.PELIGRO
+            try:
+                handle_lbl.configure(text=texto_h, fg=color_h)
+            except tk.TclError:
+                pass
+        if valid_lbl is None:
+            return
+        problemas = []
+        if not nombre:
+            problemas.append("falta nombre")
+        elif len(nombre) > 50:
+            problemas.append("nombre > 50")
+        if not handle_ok:
+            problemas.append("@ inválido")
+        if not bio:
+            problemas.append("falta bio")
+        elif len(bio) > 160:
+            problemas.append("bio > 160")
+        if len(ubicacion) > 30:
+            problemas.append("ubicación > 30")
+        if not self._detalle_usuario:
+            texto_v, color_v = "", theme.TEXTO_SEC
+        elif problemas:
+            texto_v = "Revisa antes de ejecutar: " + ", ".join(problemas) + "."
+            color_v = theme.AVISO
+        else:
+            texto_v = "✓ Listo para ejecutar · nombre, @ y bio válidos."
+            color_v = theme.EXITO
+        try:
+            valid_lbl.configure(text=texto_v, fg=color_v)
+        except tk.TclError:
+            pass
 
     def _marcar_detalle_sucio(self, _evento=None) -> None:
         if self._cargando_detalle:
             return
         self._detalle_sucio = True
         self._actualizar_contador_bio()
+        self._actualizar_borrador()
 
     def _bio_modificada(self, _evento=None) -> None:
         if self._txt_bio is None:
@@ -2203,6 +2916,8 @@ class BrandingApp:
             pass
         finally:
             self._bio_ajustando = False
+        self._actualizar_borrador()
+        self._actualizar_validaciones_detalle()
 
     def _actualizar_contador_bio(self) -> None:
         if self._txt_bio is None:
@@ -2212,6 +2927,7 @@ class BrandingApp:
             self._lbl_bio_count.configure(text=f"{len(texto)}/160")
         except tk.TclError:
             pass
+        self._actualizar_validaciones_detalle()
 
     def _guardar_detalle_actual(self, avisar: bool = True) -> None:
         usuario = self._detalle_usuario
@@ -2254,6 +2970,9 @@ class BrandingApp:
         self._detalle_sucio = False
         self._persistir_plan()
         self._refrescar_fila(usuario)
+        self._actualizar_borrador()
+        self._actualizar_validaciones_detalle()
+        self._actualizar_pasos()
 
     def _foto_editada(self, _evento=None) -> None:
         if self._cargando_detalle:
@@ -2521,7 +3240,41 @@ class BrandingApp:
             font=(self.familia, 9),
             anchor="w",
         )
-        self._lbl_progreso.pack(fill="x", pady=(2, 6))
+        self._lbl_progreso.pack(fill="x", pady=(2, 2))
+
+        fila_ultimo = tk.Frame(marco, bg=theme.SUPERFICIE)
+        fila_ultimo.pack(fill="x", pady=(0, 6))
+        self._lbl_ultimo_evento = tk.Label(
+            fila_ultimo,
+            text="Último evento: sin actividad todavía.",
+            bg=theme.SUPERFICIE,
+            fg=theme.TEXTO_SEC,
+            font=(self.familia, 9),
+            anchor="w",
+            justify="left",
+            wraplength=760,
+        )
+        self._lbl_ultimo_evento.pack(side="left", fill="x", expand=True)
+        self._btn_log = tk.Button(
+            fila_ultimo,
+            text="Ver registro",
+            command=self._alternar_log,
+            bg=theme.SUPERFICIE,
+            fg=theme.TEXTO_SEC,
+            activebackground=theme.SUPERFICIE_ALT,
+            activeforeground=theme.TEXTO,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=theme.BORDE,
+            highlightcolor=theme.FOCO,
+            takefocus=True,
+            cursor="hand2",
+            font=(self.familia, 8, "bold"),
+            padx=8,
+            pady=3,
+        )
+        self._btn_log.pack(side="right", padx=(8, 0))
 
         self._barra = ttk.Progressbar(
             marco, orient="horizontal", mode="determinate", maximum=100
@@ -2545,6 +3298,9 @@ class BrandingApp:
         # queda compacto y la tabla conserva el espacio.
         self._txt_log_visible = False
 
+    def _alternar_log(self) -> None:
+        self._mostrar_log(not bool(self._txt_log_visible))
+
     def _mostrar_log(self, visible: bool = True) -> None:
         registro = getattr(self, "_txt_log", None)
         if registro is None:
@@ -2555,6 +3311,38 @@ class BrandingApp:
             elif not visible and registro.winfo_manager():
                 registro.pack_forget()
             self._txt_log_visible = bool(visible)
+            boton = getattr(self, "_btn_log", None)
+            if boton is not None:
+                boton.configure(
+                    text="Ocultar registro" if visible else "Ver registro"
+                )
+        except tk.TclError:
+            pass
+
+    def _actualizar_ultimo_evento(self, texto: str, tipo: str = "info") -> None:
+        etiqueta = getattr(self, "_lbl_ultimo_evento", None)
+        if etiqueta is None:
+            return
+        color = {
+            "ok": theme.EXITO,
+            "error": theme.PELIGRO,
+            "aviso": theme.AVISO,
+            "info": theme.TEXTO_SEC,
+        }.get(tipo, theme.TEXTO_SEC)
+        try:
+            etiqueta.configure(text=str(texto or "")[:200], fg=color)
+        except tk.TclError:
+            pass
+
+    def _limpiar_banner(self, token: int) -> None:
+        if token != self._banner_token:
+            return
+        self._after_banner = None
+        etiqueta = self._lbl_estado
+        if etiqueta is None:
+            return
+        try:
+            etiqueta.configure(text="")
         except tk.TclError:
             pass
 
@@ -2562,13 +3350,37 @@ class BrandingApp:
         etiqueta = self._lbl_estado
         if etiqueta is None:
             return
+        if self._after_banner is not None:
+            try:
+                self.root.after_cancel(self._after_banner)
+            except tk.TclError:
+                pass
+            self._after_banner = None
+        self._banner_token = int(getattr(self, "_banner_token", 0)) + 1
+        token = self._banner_token
         try:
             etiqueta.configure(
                 text=str(texto or "")[:220],
-                fg=theme.ERROR if error else theme.TEXTO_SEC,
+                fg=theme.PELIGRO if error else theme.TEXTO,
             )
         except tk.TclError:
             pass
+        # Los éxitos se desvanecen a los ~4.5 s; los errores permanecen.
+        if (
+            not error
+            and str(texto or "").strip()
+            and not (
+                getattr(self, "_branding_activo", False)
+                or getattr(self, "_generando", False)
+                or getattr(self, "_recargando", False)
+            )
+        ):
+            try:
+                self._after_banner = self.root.after(
+                    4500, lambda t=token: self._limpiar_banner(t)
+                )
+            except tk.TclError:
+                self._after_banner = None
 
     def _log(self, texto: str) -> None:
         if self._txt_log is None:
@@ -2609,6 +3421,14 @@ class BrandingApp:
                 self._lbl_progreso.configure(text="Listo.")
             except tk.TclError:
                 pass
+        if self._lbl_ultimo_evento is not None:
+            try:
+                self._lbl_ultimo_evento.configure(
+                    text="Último evento: sin actividad todavía.",
+                    fg=theme.TEXTO_SEC,
+                )
+            except tk.TclError:
+                pass
 
     def _habilitar_acciones(self) -> None:
         activo = self._branding_activo
@@ -2616,17 +3436,25 @@ class BrandingApp:
         theme.alternar_boton(
             self._btn_generar,
             not bloqueado,
-            color=theme.ACENTO,
-            color_hover=theme.ACENTO_HOVER,
-            color_texto=theme.TINTA_ACENTO,
+            color=theme.SUPERFICIE_ALT,
+            color_hover=theme.BORDE,
+            color_texto=theme.TEXTO,
         )
         theme.alternar_boton(
             self._btn_ejecutar,
             not bloqueado,
-            color=theme.EXITO,
-            color_hover=theme.EXITO_HOVER,
-            color_texto=theme.TINTA_EXITO,
+            color=theme.ACENTO,
+            color_hover=theme.ACENTO_HOVER,
+            color_texto=theme.TINTA_ACENTO,
         )
+        boton_fotos = getattr(self, "_btn_fotos", None)
+        if boton_fotos is not None:
+            try:
+                boton_fotos.configure(
+                    state="disabled" if bloqueado else "normal"
+                )
+            except tk.TclError:
+                pass
         for boton in (self._btn_recargar, self._btn_manual):
             if boton is None:
                 continue
@@ -3421,6 +4249,12 @@ class BrandingApp:
     def _procesar_evento_branding(self, evento: dict) -> None:
         tipo = _texto(evento.get("tipo"))
         usuario = _texto(evento.get("usuario"))
+
+        def _ultimo(texto: str, nivel: str = "info") -> None:
+            actualizar = getattr(self, "_actualizar_ultimo_evento", None)
+            if callable(actualizar):
+                actualizar(texto, nivel)
+
         if tipo == "inicio":
             total = int(evento.get("total") or 0)
             self._branding_total = total
@@ -3430,10 +4264,12 @@ class BrandingApp:
                 except tk.TclError:
                     pass
             self._log(f"Inicio del brandeo: {total} cuenta(s).")
+            _ultimo(f"Inicio del brandeo: {total} cuenta(s).")
         elif tipo == "cuenta_inicio":
             indice = int(evento.get("indice") or 0)
             total = int(evento.get("total") or self._branding_total)
             self._log(f"> @{usuario} ({indice}/{total})")
+            _ultimo(f"Procesando @{usuario} ({indice}/{total})")
             if self._lbl_progreso is not None:
                 try:
                     self._lbl_progreso.configure(
@@ -3446,11 +4282,20 @@ class BrandingApp:
             detalle = _texto(evento.get("detalle"))
             paso = _texto(evento.get("paso"))
             self._log(f"   {ok} @{usuario} · {paso}: {detalle}")
+            _ultimo(
+                f"{'✓' if evento.get('ok') else '✕'} @{usuario} · {paso}: {detalle}",
+                "ok" if evento.get("ok") else "error",
+            )
         elif tipo == "espera_captcha":
             segundos = int(float(evento.get("segundos") or 0))
             self._log(
                 f"Aviso: resuelve el reto anti-bot en Chrome para @{usuario} "
                 f"(hasta {segundos}s)."
+            )
+            _ultimo(
+                f"⚠ Resuelve el reto anti-bot en Chrome para @{usuario} "
+                f"(hasta {segundos}s).",
+                "aviso",
             )
             self._mensaje(f"Esperando captcha de @{usuario} en Chrome...", error=True)
             try:
@@ -3460,11 +4305,19 @@ class BrandingApp:
         elif tipo == "verificacion":
             motivo = _texto(evento.get("motivo"))
             self._log(f"Aviso: @{usuario} requiere verificación humana: {motivo}")
+            _ultimo(
+                f"⚠ @{usuario} requiere verificación humana: {motivo}",
+                "aviso",
+            )
         elif tipo == "suspendida":
             motivo = _texto(evento.get("motivo"))
             self._log(
                 f"@{usuario} suspendida: eliminada de la lista"
                 + (f" ({motivo})" if motivo else "")
+            )
+            _ultimo(
+                f"✕ @{usuario} suspendida: eliminada de la lista",
+                "error",
             )
             self._quitar_cuenta_suspendida(usuario)
         elif tipo == "cuenta_fin":
@@ -3472,6 +4325,10 @@ class BrandingApp:
             ok = bool(evento.get("ok"))
             detalle = _texto(evento.get("detalle"))
             self._log(f"{'OK' if ok else 'FALLO'} @{usuario} — {detalle}")
+            _ultimo(
+                f"{'✓' if ok else '✕'} @{usuario} — {detalle}",
+                "ok" if ok else "error",
+            )
             if self._barra is not None:
                 try:
                     self._barra.configure(value=self._branding_hechas)
@@ -3556,6 +4413,15 @@ class BrandingApp:
                 self._lbl_progreso.configure(text="Brandeo terminado.")
             except tk.TclError:
                 pass
+        actualizar_ultimo = getattr(self, "_actualizar_ultimo_evento", None)
+        if callable(actualizar_ultimo):
+            actualizar_ultimo(
+                f"Brandeo terminado · {resumen_texto}",
+                "error" if fallidas else ("ok" if exitosas else "info"),
+            )
+        actualizar_pasos = getattr(self, "_actualizar_pasos", None)
+        if callable(actualizar_pasos):
+            actualizar_pasos()
 
         if self._cerrar_al_terminar:
             self._destruir()
@@ -3847,6 +4713,10 @@ class BrandingApp:
         if self._cerrando:
             return
         self._cerrando = True
+        self._cancelar_timers()
+        self._quitar_atajos()
+        self._limpiar_rueda_detalle()
+        self._lienzo_detalle = None
         if self._after_cola is not None:
             try:
                 self.root.after_cancel(self._after_cola)

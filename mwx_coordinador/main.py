@@ -92,12 +92,17 @@ _RE_URL_CREDENCIALES = re.compile(r"(?i)\b(https?://)[^/\s:@]+(?::[^/\s@]*)?@")
 # Bootstrap de entorno (ANTES de importar la app)
 # ---------------------------------------------------------------------------
 def _dir_datos(override: str = "") -> Path:
-    """Resuelve ``DATA_DIR`` propio (override > env > LOCALAPPDATA)."""
+    """Resuelve ``DATA_DIR`` propio (override > env > macOS/Windows/Linux).
+
+    En macOS siempre ``~/.mwx_coordinador`` (nunca LOCALAPPDATA/APPDATA).
+    """
     if override:
         return Path(override).expanduser().resolve()
     valor = (os.environ.get("MWX_COORDINADOR_DATA_DIR") or "").strip()
     if valor:
         return Path(valor).expanduser()
+    if sys.platform == "darwin":
+        return Path.home() / ".mwx_coordinador"
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
         if base:
@@ -131,9 +136,9 @@ def _version() -> str:
     try:
         from mwx_coordinador import __version__
 
-        return str(__version__ or "1.0.0")
+        return str(__version__ or "1.0.2")
     except Exception:
-        return "1.0.0"
+        return "1.0.2"
 
 
 # ---------------------------------------------------------------------------
@@ -417,10 +422,16 @@ def _ruta_log() -> str:
 
         return str(config.ruta_datos("logs/mwx_coordinador.log"))
     except Exception:
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        return os.path.join(
-            base, "MWX Coordinador", "data", "logs", "mwx_coordinador.log"
-        )
+        try:
+            return str(_dir_datos() / "data" / "logs" / "mwx_coordinador.log")
+        except Exception:
+            return os.path.join(
+                os.path.expanduser("~"),
+                ".mwx_coordinador",
+                "data",
+                "logs",
+                "mwx_coordinador.log",
+            )
 
 
 def _registrar_fatal(error: BaseException) -> None:
@@ -450,12 +461,15 @@ def _mostrar_error_fatal(mensaje: str) -> None:
         return
     except Exception:
         pass
-    try:
-        import ctypes
+    if sys.platform == "win32":
+        try:
+            import ctypes
 
-        ctypes.windll.user32.MessageBoxW(0, mensaje, APP_NOMBRE, 0x10)
-    except Exception:
-        pass
+            ctypes.windll.user32.MessageBoxW(0, mensaje, APP_NOMBRE, 0x10)
+            return
+        except Exception:
+            pass
+    _imprimir_seguro(f"{APP_NOMBRE}: {mensaje}")
 
 
 def main(argv=None) -> int:

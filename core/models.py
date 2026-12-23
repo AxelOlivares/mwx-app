@@ -352,6 +352,21 @@ class AppConfig(Base):
     imagenes_por_cuenta = Column(Integer, default=-1)
     # % de posts (hashtags) que llevan imagen (0-100).
     probabilidad_imagen = Column(Integer, default=100)
+    # Flota local: secciones a activar (JSON ["JUS","CI",...]; vacio = modo
+    # historico Tier 1 del ejecutable).
+    secciones = Column(Text, default="[]")
+    # Usar proxy sticky por cuenta (IP residencial; ahorro de datos).
+    usar_proxy = Column(Boolean, default=False)
+    # Pais de los proxies para la campana local.
+    proxies_pais = Column(String(20), default="mexico")
+    # Capturar el enlace de cada publicacion (ruta rapida, sin perfil).
+    capturar_url = Column(Boolean, default=True)
+    # Dar like tambien en RT/citas del plan.
+    dar_like = Column(Boolean, default=False)
+    # Incluir cuentas pausadas para activacion.
+    permitir_pausadas = Column(Boolean, default=False)
+    # Segundos a esperar el captcha manual (0 = saltar la cuenta).
+    esperar_captcha_seg = Column(Integer, default=0)
     actualizado = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 

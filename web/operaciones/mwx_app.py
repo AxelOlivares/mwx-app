@@ -47,7 +47,9 @@ from core.app_admin import (
     normalizar_conteo_por_rol as normalizar_conteo_reparto,
     normalizar_imagenes_por_cuenta as normalizar_imagenes_cuenta_reparto,
     normalizar_probabilidad_imagen as normalizar_probabilidad_reparto,
+    normalizar_proxies_pais as normalizar_pais_proxies,
     normalizar_reparto_modo as normalizar_modo_reparto,
+    normalizar_secciones_flota as normalizar_secciones_flota,
 )
 from core.app_auth import hash_password, revocar_sesiones
 from core.app_imagenes import (
@@ -95,7 +97,28 @@ CONFIG_DEFECTO = {
     "conteo_por_rol": {},
     "imagenes_por_cuenta": -1,
     "probabilidad_imagen": 100,
+    # Flota local del ejecutable (secciones + opciones avanzadas).
+    "secciones": [],
+    "usar_proxy": False,
+    "proxies_pais": "mexico",
+    "capturar_url": True,
+    "dar_like": False,
+    "permitir_pausadas": False,
+    "esperar_captcha_seg": 0,
 }
+
+# Claves de flota local: al ACTUALIZAR una fila existente, si el payload no
+# las trae (p. ej. un coordinador viejo) se conserva el valor de la BD en vez
+# de pisarlo con los defaults. Los defaults solo aplican al crear la fila.
+_CLAVES_FLOTA_LOCAL = (
+    "secciones",
+    "usar_proxy",
+    "proxies_pais",
+    "capturar_url",
+    "dar_like",
+    "permitir_pausadas",
+    "esperar_captcha_seg",
+)
 
 TIER_OPCIONES = {
     "Todos": "",
@@ -795,23 +818,9 @@ def asignar_todas_seccion(usuario_id, seccion) -> dict:
 # ============================ CONFIGURACION ============================
 
 
-def obtener_config_app(usuario_id) -> dict:
-    """Config de campana del usuario (dict con listas ya decodificadas)."""
+def _config_desde_fila(fila) -> dict:
+    """Config completa (efectiva) leida de una fila `AppConfig`."""
     config = dict(CONFIG_DEFECTO)
-    try:
-        with obtener_sesion() as db:
-            fila = (
-                db.query(AppConfig)
-                .filter(AppConfig.usuario_id == int(usuario_id))
-                .first()
-            )
-    except (SQLAlchemyError, TypeError, ValueError):
-        _fallo_bd("No se pudo leer la configuracion (error de base de datos).")
-        return config
-
-    if fila is None:
-        return config
-
     sin_imagenes_fila = getattr(fila, "sin_imagenes", True)
     reparto_modo = normalizar_modo_reparto(
         getattr(fila, "reparto_modo", "numero")
@@ -849,9 +858,57 @@ def obtener_config_app(usuario_id) -> dict:
             "probabilidad_imagen": normalizar_probabilidad_reparto(
                 getattr(fila, "probabilidad_imagen", 100)
             ),
+            "secciones": normalizar_secciones_flota(
+                _lista_json(getattr(fila, "secciones", "[]"))
+            ),
+            "usar_proxy": (
+                False
+                if getattr(fila, "usar_proxy", None) is None
+                else _bool(getattr(fila, "usar_proxy"))
+            ),
+            "proxies_pais": normalizar_pais_proxies(
+                getattr(fila, "proxies_pais", "mexico")
+            ),
+            "capturar_url": (
+                True
+                if getattr(fila, "capturar_url", None) is None
+                else _bool(getattr(fila, "capturar_url"))
+            ),
+            "dar_like": (
+                False
+                if getattr(fila, "dar_like", None) is None
+                else _bool(getattr(fila, "dar_like"))
+            ),
+            "permitir_pausadas": (
+                False
+                if getattr(fila, "permitir_pausadas", None) is None
+                else _bool(getattr(fila, "permitir_pausadas"))
+            ),
+            "esperar_captcha_seg": _entero(
+                getattr(fila, "esperar_captcha_seg", 0), 0, 0, 900
+            ),
         }
     )
     return config
+
+
+def obtener_config_app(usuario_id) -> dict:
+    """Config de campana del usuario (dict con listas ya decodificadas)."""
+    config = dict(CONFIG_DEFECTO)
+    try:
+        with obtener_sesion() as db:
+            fila = (
+                db.query(AppConfig)
+                .filter(AppConfig.usuario_id == int(usuario_id))
+                .first()
+            )
+    except (SQLAlchemyError, TypeError, ValueError):
+        _fallo_bd("No se pudo leer la configuracion (error de base de datos).")
+        return config
+
+    if fila is None:
+        return config
+    return _config_desde_fila(fila)
 
 
 def guardar_config_app(usuario_id, datos: dict) -> dict:
@@ -883,6 +940,13 @@ def guardar_config_app(usuario_id, datos: dict) -> dict:
     probabilidad_imagen = normalizar_probabilidad_reparto(
         datos.get("probabilidad_imagen", 100)
     )
+    secciones = normalizar_secciones_flota(datos.get("secciones"))
+    usar_proxy = _bool(datos.get("usar_proxy", False))
+    proxies_pais = normalizar_pais_proxies(datos.get("proxies_pais", "mexico"))
+    capturar_url = _bool(datos.get("capturar_url", True))
+    dar_like = _bool(datos.get("dar_like", False))
+    permitir_pausadas = _bool(datos.get("permitir_pausadas", False))
+    esperar_captcha_seg = _entero(datos.get("esperar_captcha_seg", 0), 0, 0, 900)
     valores = {
         "hashtags": hashtags,
         "contexto": _texto(datos.get("contexto")),
@@ -905,6 +969,13 @@ def guardar_config_app(usuario_id, datos: dict) -> dict:
         "conteo_por_rol": conteo_por_rol,
         "imagenes_por_cuenta": imagenes_por_cuenta,
         "probabilidad_imagen": probabilidad_imagen,
+        "secciones": secciones,
+        "usar_proxy": usar_proxy,
+        "proxies_pais": proxies_pais,
+        "capturar_url": capturar_url,
+        "dar_like": dar_like,
+        "permitir_pausadas": permitir_pausadas,
+        "esperar_captcha_seg": esperar_captcha_seg,
     }
 
     try:
@@ -917,6 +988,11 @@ def guardar_config_app(usuario_id, datos: dict) -> dict:
             if fila is None:
                 fila = AppConfig(usuario_id=uid)
                 db.add(fila)
+            else:
+                base_actual = _config_desde_fila(fila)
+                for clave in _CLAVES_FLOTA_LOCAL:
+                    if clave not in datos:
+                        valores[clave] = base_actual[clave]
             fila.hashtags = json.dumps(valores["hashtags"], ensure_ascii=False)
             fila.contexto = valores["contexto"]
             fila.narrativa = valores["narrativa"]
@@ -936,6 +1012,15 @@ def guardar_config_app(usuario_id, datos: dict) -> dict:
             )
             fila.imagenes_por_cuenta = valores["imagenes_por_cuenta"]
             fila.probabilidad_imagen = valores["probabilidad_imagen"]
+            fila.secciones = json.dumps(
+                valores["secciones"], ensure_ascii=False
+            )
+            fila.usar_proxy = valores["usar_proxy"]
+            fila.proxies_pais = valores["proxies_pais"]
+            fila.capturar_url = valores["capturar_url"]
+            fila.dar_like = valores["dar_like"]
+            fila.permitir_pausadas = valores["permitir_pausadas"]
+            fila.esperar_captcha_seg = valores["esperar_captcha_seg"]
     except SQLAlchemyError:
         return {
             "ok": False,
@@ -1969,6 +2054,84 @@ def _tab_campana() -> None:
             "roles disponibles como antes."
         )
 
+    # Flota local (paridad con la operacion "Local" del dashboard): secciones
+    # a activar y opciones avanzadas del ejecutable.
+    secciones_cfg = config.get("secciones") or []
+    with st.expander(
+        "🏛️ Flota local: secciones y opciones avanzadas",
+        expanded=bool(
+            secciones_cfg
+            or config.get("usar_proxy")
+            or not config.get("capturar_url", True)
+            or config.get("dar_like")
+            or config.get("permitir_pausadas")
+            or int(config.get("esperar_captcha_seg", 0)) > 0
+        ),
+    ):
+        secciones_elegidas = st.multiselect(
+            "Secciones para activar en el ejecutable",
+            options=list(SECCIONES.keys()),
+            default=list(secciones_cfg),
+            key=f"mwx_cfg_{uid}_secciones",
+            help=(
+                "Vacio = modo historico (solo cuentas Tier 1). Elige "
+                "Justicia/Libertad/Ciudadania/Institucion Privada para "
+                "activar la seccion completa (Tier 2 sin posts, Tier 3 "
+                "solo RT/likes)."
+            ),
+        )
+        usar_proxy = st.checkbox(
+            "Usar proxies residenciales por cuenta (ahorra datos)",
+            value=bool(config.get("usar_proxy", False)),
+            key=f"mwx_cfg_{uid}_usar_proxy",
+            help=(
+                "Cada cuenta usa su proxy sticky; sin proxy salen por la "
+                "IP de la laptop."
+            ),
+        )
+        col_px, col_captcha = st.columns(2)
+        with col_px:
+            proxies_pais = st.text_input(
+                "País de los proxies",
+                value=str(config.get("proxies_pais") or "mexico"),
+                key=f"mwx_cfg_{uid}_proxies_pais",
+                disabled=not usar_proxy,
+                help="Carpeta data/proxies/<pais>.txt (default mexico).",
+            )
+        with col_captcha:
+            esperar_captcha_seg = st.number_input(
+                "Esperar captcha manual (s; 0 = saltar cuenta)",
+                min_value=0,
+                max_value=900,
+                value=int(config.get("esperar_captcha_seg", 0)),
+                step=15,
+                key=f"mwx_cfg_{uid}_esperar_captcha",
+                help=(
+                    "Si X pide reto, espera a que se resuelva en el Chrome "
+                    "visible y reintenta una vez."
+                ),
+            )
+        col_cap, col_like, col_pausadas = st.columns(3)
+        with col_cap:
+            capturar_url = st.checkbox(
+                "Capturar el enlace de cada publicación",
+                value=bool(config.get("capturar_url", True)),
+                key=f"mwx_cfg_{uid}_capturar_url",
+                help="Ruta rapida (toast/timeline), sin abrir el perfil.",
+            )
+        with col_like:
+            dar_like = st.checkbox(
+                "Dar like además en RT/citas",
+                value=bool(config.get("dar_like", False)),
+                key=f"mwx_cfg_{uid}_dar_like",
+            )
+        with col_pausadas:
+            permitir_pausadas = st.checkbox(
+                "Incluir cuentas pausadas para activación",
+                value=bool(config.get("permitir_pausadas", False)),
+                key=f"mwx_cfg_{uid}_permitir_pausadas",
+            )
+
     st.markdown("#### 🖼️ Imágenes para los posts")
     archivos = st.file_uploader(
         "Imágenes (png/jpg/jpeg/webp; puedes subir varias)",
@@ -2072,6 +2235,13 @@ def _tab_campana() -> None:
                 "conteo_por_rol": conteo_reparto,
                 "imagenes_por_cuenta": int(img_num) if fijar_img else -1,
                 "probabilidad_imagen": int(prob_img),
+                "secciones": secciones_elegidas,
+                "usar_proxy": bool(usar_proxy),
+                "proxies_pais": proxies_pais,
+                "capturar_url": bool(capturar_url),
+                "dar_like": bool(dar_like),
+                "permitir_pausadas": bool(permitir_pausadas),
+                "esperar_captcha_seg": int(esperar_captcha_seg),
             },
         )
         if resultado.get("ok"):

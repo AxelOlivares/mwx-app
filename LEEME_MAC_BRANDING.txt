@@ -1,0 +1,52 @@
+MWX BRANDING para macOS
+=======================
+
+Requisitos
+----------
+- macOS 14 (Sonoma) o superior en Apple Silicon (arm64; M1/M2/M3/M4).
+- Google Chrome instalado (la app lo usa para cambiar nombre, bio, ubicacion
+  y fotos en X).
+- Conexion a internet para iniciar sesion y ejecutar el brandeo.
+
+Instalacion
+-----------
+1. Descomprime el ZIP. Veras una carpeta con:
+   - MWX BRANDING.app
+   - config.json
+   - este archivo LEEME_MAC_BRANDING.txt
+2. Arrastra MWX BRANDING.app a la carpeta Aplicaciones.
+3. Primer arranque: clic derecho sobre MWX BRANDING.app > Abrir (o Abrir en el
+   aviso de seguridad) y confirma. La app NO esta firmada ni notarizada, por
+   eso macOS muestra una advertencia la primera vez. Si macOS la bloquea,
+   ejecuta en Terminal:
+     xattr -dr com.apple.quarantine "/Applications/MWX BRANDING.app"
+
+Configuracion del servidor
+--------------------------
+El ZIP ya incluye un config.json con la direccion del servidor. Tambien puedes
+cambiarla desde la pantalla de la app o editando el archivo:
+
+  {"api_url": "https://mwx-api-production.up.railway.app"}
+
+Se lee, en este orden:
+1. La variable de entorno MWX_API_URL (si existe).
+2. config.json en ~/.mwx_app/config.json.
+3. config.json dentro de MWX BRANDING.app (Contents/MacOS o Contents/Resources),
+   en la raiz del .app o junto a MWX BRANDING.app.
+4. La configuracion del servidor por defecto.
+
+La carpeta ~/.mwx_branding/ guarda solo datos de ESTE equipo (sesion, plan,
+machine_id y base local); no contiene cuentas del servidor.
+
+Actualizaciones
+---------------
+MWX BRANDING no tiene autoactualizador. Cuando el administrador publique una
+version nueva, descarga el ZIP nuevo desde el panel de administracion o desde
+la pagina de releases, cierra la app y reemplaza MWX BRANDING.app en
+Aplicaciones conservando tu config.json.
+
+Privacidad
+----------
+El ZIP NO incluye cuentas, cookies, contrasenas ni el archivo .env. La app
+descarga unicamente las cuentas asignadas a tu usuario cuando inicias sesion.
+No compartas el ZIP junto con datos de cuentas.
