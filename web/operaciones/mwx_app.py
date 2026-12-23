@@ -2521,10 +2521,10 @@ APLICACIONES_RELEASE = {
 }
 
 URL_DESCARGA_BRANDING = (
-    "https://mwx-api-production.up.railway.app/v1/app/descargar?app=branding"
+    "https://mwx.app/v1/app/descargar?app=branding"
 )
 URL_DESCARGA_COORDINADOR = (
-    "https://mwx-api-production.up.railway.app/v1/app/descargar?app=coordinador"
+    "https://mwx.app/v1/app/descargar?app=coordinador"
 )
 
 # Metadatos de las apps SIN autoactualizador (solo Windows).

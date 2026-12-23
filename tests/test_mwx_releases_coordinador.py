@@ -217,7 +217,7 @@ def _probar_constantes(check) -> None:
     check(
         "releases coordinador: URL publica de descarga",
         mwx_app.URL_DESCARGA_COORDINADOR.endswith("?app=coordinador")
-        and "mwx-api-production.up.railway.app" in mwx_app.URL_DESCARGA_COORDINADOR,
+        and "https://mwx.app/" in mwx_app.URL_DESCARGA_COORDINADOR,
         mwx_app.URL_DESCARGA_COORDINADOR,
     )
     meta = mwx_app.APPS_SIN_AUTOACTUALIZADOR.get("coordinador") or {}

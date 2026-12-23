@@ -32,7 +32,7 @@ ARCHIVO_RECORDAR = "mwx_branding_recordar.json"
 ARCHIVO_MAQUINA = "mwx_branding_machine.json"
 CARPETA_CONFIG_MAC = ".mwx_branding"
 SESION_HORAS = int(getattr(_base, "SESION_HORAS", 12) or 12)
-URL_API_DEFECTO = "https://mwx-api-production.up.railway.app"
+URL_API_DEFECTO = "https://mwx.app"
 
 # Parcha las constantes del modulo base: si cualquier codigo de ``mwx_app``
 # usa ``config.ruta_datos(config.ARCHIVO_SESION)`` dentro de ESTE proceso,

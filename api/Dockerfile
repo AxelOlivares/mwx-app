@@ -1,8 +1,11 @@
 # Servicio API del ejecutable MWX APP (independiente del bot/dashboard).
 # Build desde la RAIZ del repo:
 #   docker build -f api/Dockerfile -t mwx-api .
-# Railway: crear un servicio nuevo con Dockerfile path `api/Dockerfile`
-# (contexto = raiz del repo) y Target Port = $PORT (normalmente 8000).
+# Dokploy: Application del repo thejoegom/mwx-app con Dockerfile path
+# `/api/Dockerfile` (contexto = raiz del repo), puerto 8000. Variables:
+# DATABASE_URL, SECRET_KEY, OPENAI_API_KEY, MWX_TOKEN_HORAS, etc.
+# Dominio: host `mwx.app` con path `/v1` (y `/health`) al puerto 8000, o un
+# subdominio propio. El ejecutable usa `api_url = https://mwx.app`.
 FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 \

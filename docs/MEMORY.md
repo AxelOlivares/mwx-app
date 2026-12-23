@@ -1,12 +1,16 @@
 # MEMORY — GestorRedes / MWX APP
 
-## Estado (2026-12-15)
-- Producción (Railway): `mwx-app` (https://mwx.app) y `mwx-api`
-  (https://mwx-api-production.up.railway.app) Online; BD Supabase.
-- Releases vigentes: MWX APP **1.1.9** (obligatorio, autoactualiza a los
-  clientes 1.1.8), MWX BRANDING **branding-1.0.10**, MWX COORDINADOR
-  **coordinador-1.0.1** (opcional; descarga en
-  `https://mwx-api-production.up.railway.app/v1/app/descargar?app=coordinador`).
+## Estado (2026-12-23, migrado a Dokploy)
+- Producción (Dokploy, proyecto `webi`): `mwx-app` (https://mwx.app) y
+  `mwx-api` (https://mwx.app/v1 + /health, rutas por path en el mismo host;
+  app Dokploy `mwx-api` id Hzq7QBAB_VhFBrWV2j2mm, Dockerfile `/api/Dockerfile`,
+  puerto 8000, env copiado del antiguo mwx-api). `MWX_API_URL=https://mwx.app`
+  en el servicio `mwx-app`. BD Supabase. DNS `mwx.app` -> 24.199.96.251.
+- Releases publicadas: MWX APP **1.1.9**, MWX BRANDING **branding-1.0.10**,
+  MWX COORDINADOR **coordinador-1.0.1** (descarga en
+  `https://mwx.app/v1/app/descargar?app=coordinador`). El código local va en
+  1.1.10 / 1.0.11 / 1.0.2 (rediseño UI + paridad flota local + Mac arm64);
+  falta compilar y publicar los ZIP nuevos.
 - **MWX COORDINADOR 1.0.1**: botón visible "Actualizar cuentas del usuario" +
   "Refrescar"; Campaña multi-usuario (lista Ctrl/Shift, aplica config e
   imágenes a todos); sub-pestaña Reparto de acciones (Números o Porcentaje:

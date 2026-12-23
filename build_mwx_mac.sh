@@ -16,7 +16,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 ENTORNO=".venv-mwx-mac"
-URL_API_DEFECTO="https://mwx-api-production.up.railway.app"
+URL_API_DEFECTO="https://mwx.app"
 
 if [ "$(uname -s)" != "Darwin" ]; then
     echo "ERROR: este script empaqueta las apps MWX para macOS (requiere macOS y ditto)."

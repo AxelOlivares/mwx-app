@@ -42,7 +42,7 @@ if exist "config.json" (
     copy /y "config.json" "dist\MWX COORDINADOR\config.json" >nul
     echo config.json copiado.
 ) else (
-    > "dist\MWX COORDINADOR\config.json" echo {"api_url": "https://mwx-api-production.up.railway.app"}
+    > "dist\MWX COORDINADOR\config.json" echo {"api_url": "https://mwx.app"}
     echo config.json creado con la URL por defecto.
 )
 

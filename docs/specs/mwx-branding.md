@@ -199,7 +199,7 @@ ejecutar_branding(
 ### Build
 - `mwx_branding.spec` (PyInstaller onedir) y `build_branding.bat`.
 - Salida: `dist/MWX BRANDING/MWX BRANDING.exe`.
-- `config.json` junto al exe: `{"api_url": "https://mwx-api-production.up.railway.app"}`.
+- `config.json` junto al exe: `{"api_url": "https://mwx.app"}`.
 - Excluir modulos pesados no usados (streamlit, bot, alertas, etc.).
 
 ## Archivos que NO se tocan

@@ -33,7 +33,7 @@ Configuracion del servidor
 El ZIP ya incluye un config.json con la direccion del servidor. Tambien puedes
 cambiarla desde la pantalla de la app o editando el archivo:
 
-  {"api_url": "https://mwx-api-production.up.railway.app"}
+  {"api_url": "https://mwx.app"}
 
 Se lee, en este orden:
 1. La variable de entorno MWX_API_URL (si existe).
