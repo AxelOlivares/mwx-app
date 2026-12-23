@@ -93,17 +93,6 @@ jobs:
                       continue_on_error=False,
                   )
               )
-              if info["app"] == "mwx_app":
-                  # Intel es opcional/secundario: si falla no bloquea el release arm64.
-                  filas.append(
-                      dict(
-                          base,
-                          runner="macos-15-intel",
-                          arch="intel",
-                          artifact=f"{info['prefijo']}-mac-intel-{version}.zip",
-                          continue_on_error=True,
-                      )
-                  )
               releases.append(
                   {
                       "app": info["app"],
@@ -275,7 +264,6 @@ jobs:
             ${{ matrix.nombre }} ${{ matrix.version }} para macOS.
 
             - Apple Silicon (arm64) en macOS 14 (Sonoma) o superior.
-              MWX APP tambien publica un ZIP Intel (x86_64) opcional.
             - Requiere Google Chrome instalado (MWX COORDINADOR no lo necesita).
             - La app NO esta firmada ni notarizada: primer arranque con
               clic derecho > Abrir (o `xattr -dr com.apple.quarantine`).

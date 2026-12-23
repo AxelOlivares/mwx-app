@@ -334,8 +334,8 @@ def test_workflow(check) -> None:
         and "macos-build*" in texto,
     )
     check(
-        "workflow macos: Intel opcional con continue_on_error",
-        "macos-15-intel" in texto and "continue_on_error" in texto,
+        "workflow macos: solo Apple Silicon (sin job Intel que compita por runner)",
+        "macos-15-intel" not in texto and "macos-26-intel" not in texto,
     )
     check(
         "workflow macos: version dinamica desde __init__.py (sin hardcodear)",
